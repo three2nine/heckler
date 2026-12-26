@@ -2,8 +2,9 @@
 
 Three-pane terminal UI for the heckler package.
 
-Target terminal: **175 columns × 60 rows** (the layout also works from 104 × 28
-upward; resize at any time).
+Target terminal: **220 columns × 70 rows** (wide two-column layout from
+190 × 60 upward; below that a compact single-column layout is used; minimum
+104 × 28; resize at any time).
 
 This first draft runs on **invented demo data only** — it does not talk to a
 phone, to adb or to the heckler-agent yet. Everything is clearly marked
@@ -21,9 +22,9 @@ python3 tui/heckler_tui.py --live --host stefan@10.0.1.9
 # interactive demo with invented data (no device needed)
 python3 tui/heckler_tui.py --demo
 
-# static plain-text preview, 175x60 default (demo data)
+# static plain-text preview, 220x70 default (demo data)
 python3 tui/heckler_tui.py --snapshot
-python3 tui/heckler_tui.py --snapshot --width 175 --height 60
+python3 tui/heckler_tui.py --snapshot --width 220 --height 70
 ```
 
 No third-party packages: Python 3.9+ standard library + `curses` (runs on macOS
@@ -149,10 +150,22 @@ the panel; no cutouts are logged while it is open.
 └──────────────────────────────────────────────────────────────┴───────────────────────────┘
 ```
 
-At 175x60: header 3 rows; status stream 175x13 on top; below, the left 131
-columns stack ANALYSIS (25), EVENTS (10) and GAPS & READOUT (9); CONTROL
-fills the right 44x44. Adding cutout or stop events scrolls inside the EVENTS
-window only — the gaps/readout window stays pinned at the bottom-left.
+Wide layout at 220x70 (>= 190x60):
+
+- header 3 rows: identity / run+phase / global status (no horizontal metric wall)
+- STATUS event stream 220x9 full width
+- two side-by-side telemetry boxes 110x30 each:
+  - **AGENT** (phone/device): CPU, memory, SoC zone, app audio, storage I/O —
+    each curve in its own thin-lined table row with explicit scale range
+    (`min-max unit`), trend cell, current value and note/limit; thresholds +
+    combinations below
+  - **PLUGIN** (heckler-plugin): source/seq/age, state/labels, preflight line,
+    metric curves in the same thin-lined table, other metrics and plugin events
+- bottom 220x28: left stack EVENTS (17) + GAPS & READOUT (11), right CONTROL
+  rendered in two sub-columns (keys | command/up-next/history/status)
+
+The compact (pre-1.5) layout with `p` toggling ANALYSIS/PROBE is still used on
+smaller terminals.
 
 ## Look and theme
 
@@ -160,9 +173,11 @@ window only — the gaps/readout window stays pinned at the bottom-left.
   Mono Nerd Font; layout still works without it, icons just show as boxes).
 - Live telemetry curves use Unicode Braille dot cells (2 columns x 4 dot rows
   per terminal cell, two cells tall = 8 vertical levels, adjacent columns
-  connected) instead of one-row block sparklines. Braille is standard Unicode,
-  so it renders in JetBrains Mono NF and any other monospace font; Nerd Font is
-  only used for the icons, not for the curves.
+  connected) instead of one-row block sparklines. Each curve is isolated in
+  its own cell of a thin-lined table (`│` / `─` / `┼`) with an explicit scale
+  column (observed min–max + unit), current value and reference/limit note.
+  Braille is standard Unicode, so it renders in JetBrains Mono NF and any other
+  monospace font; Nerd Font is only used for the icons, not for the curves.
 - **Kanagawa Dragon** palette mapped to 256-colour curses pairs (dragonBlack1
   background, dragonWhite text, dragonBlue/Teal accent, dragonGreen good,
   dragonYellow warn, dragonRed bad, dragonPurple memory, dragonOrange keys).
