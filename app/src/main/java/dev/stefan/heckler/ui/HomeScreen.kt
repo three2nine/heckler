@@ -56,12 +56,9 @@ fun HomeScreen(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).statusBarsPadding().padding(horizontal = 18.dp)
     ) {
         Spacer(Modifier.height(14.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("heckler", color = Hk.Ink, fontSize = 48.sp, fontWeight = FontWeight.Light, letterSpacing = (-1.2).sp)
-                Text("audio cutout stress lab", color = Hk.InkDim, fontSize = 13.sp, letterSpacing = 0.8.sp)
-            }
-            WaveMark(Modifier.size(68.dp))
+        Column(Modifier.fillMaxWidth()) {
+            Text("heckler", color = Hk.Ink, fontSize = 48.sp, fontWeight = FontWeight.Light, letterSpacing = (-1.2).sp)
+            Text("audio cutout stress lab", color = Hk.InkDim, fontSize = 13.sp, letterSpacing = 0.8.sp)
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
