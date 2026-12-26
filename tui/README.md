@@ -12,15 +12,40 @@ phone, to adb or to the heckler-agent yet. Everything is clearly marked
 ## Run
 
 ```bash
-# interactive demo (needs a real terminal, ~160x50)
+# live: connect to heckler-agent on the phone through adb on the iMac
+# (default interactive mode; ssh host stefan@10.0.1.9, override --host / --serial)
+~/dev/heckler/tui/heckler-tui --live
+# or
+python3 tui/heckler_tui.py --live --host stefan@10.0.1.9
+
+# interactive demo with invented data (no device needed)
 python3 tui/heckler_tui.py --demo
 
-# static plain-text preview, 175x60 default
+# static plain-text preview, 175x60 default (demo data)
 python3 tui/heckler_tui.py --snapshot
 python3 tui/heckler_tui.py --snapshot --width 175 --height 60
 ```
 
 No third-party packages: Python 3.13 standard library + `curses`.
+
+### Live path (pi5 -> iMac -> adb -> phone)
+
+```
+heckler-tui (pi5) --ssh--> stefan@10.0.1.9 --adb--> Samsung phone --> heckler-agent
+```
+
+- polling: one `adb shell am broadcast … --es cmd snapshot` every ~0.7 s on a
+  background thread (returns `{state, events}`); ssh ControlMaster keeps the
+  round trip short and never blocks the UI
+- actions: space = `tap --es source tui`, `,` = `audio_stop`, `.` =
+  `audio_continue`, `u` = `undo`, `s s` = `stop`, `a` = start auto via
+  `AdbStartActivity`, `m` = start manual via `AdbStartActivity`
+- commands: `:tap`, `:undo`, `:stop`, `:audio_stop`, `:audio_continue`,
+  `:start_auto`, `:start_manual`, `:note <text>`, `:freeze`, `:follow`, `:clear`
+- live mode never shows invented values; probe row shows `—` until
+  heckler-plugin is connected
+- env overrides: `HECKLER_SSH_HOST` (default `stefan@10.0.1.9`),
+  `HECKLER_ADB_SERIAL` (optional `adb -s`)
 
 ### Key repeat test
 
@@ -84,7 +109,8 @@ window only — the gaps/readout window stays pinned at the bottom-left.
 | `.` | audio has continued — closes the interval and records its duration (unrecovered at run end if never pressed) |
 | `u` | undo the last active cutout |
 | `s` `s` | stop the run (second press within 2 s confirms) |
-| `r` | restart the demo after it has finished |
+| `a` / `m` | live only: start an auto / manual session on the agent |
+| `r` | restart the demo after it has finished (demo only) |
 | `p` | pause / resume the demo simulation |
 | `f` | freeze / unfreeze the live view (demo keeps running underneath) |
 | `n` | open the command line prefilled with `note ` |

@@ -18,10 +18,16 @@ from __future__ import annotations
 import argparse
 import copy
 import curses
+import json
 import math
+import os
 import random
+import re
+import shlex
+import subprocess
 import sys
 import textwrap
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -258,6 +264,13 @@ class DemoState:
 
     def __init__(self) -> None:
         self.rng = random.Random(4242)
+        self.is_live = False
+        self.connection_error = ""
+        self.next_label = ""
+        self.safety_label = f"{I_OK} safety OK"
+        self.safety_ok = True
+        self.capture_label = "listening"
+        self.capture_ok = True
         self.device = "Galaxy A05s (sim) · Android 14 · 8c · 3.6 GB"
         self.agent = "heckler-agent 1.2.0-draft (mock adb)"
         self.run_id = "20261226-1830-demo"
@@ -596,6 +609,404 @@ class DemoState:
 
 
 # ---------------------------------------------------------------------------
+# live agent backend: heckler-tui on pi5 -> ssh iMac -> adb -> heckler-agent
+# ---------------------------------------------------------------------------
+
+class AgentError(Exception):
+    pass
+
+
+class SshAdbBackend:
+    """Runs adb on the build host over ssh (default stefan@10.0.1.9)."""
+
+    CMD_ACTION = "dev.stefan.heckler.CMD"
+
+    def __init__(self, host: str | None = None, serial: str | None = None,
+                 package: str = "dev.stefan.heckler") -> None:
+        self.host = host or os.environ.get("HECKLER_SSH_HOST", "stefan@10.0.1.9")
+        self.serial = serial if serial is not None else os.environ.get("HECKLER_ADB_SERIAL", "")
+        self.package = package
+        self.lock = threading.Lock()
+
+    def _run_adb(self, args: list[str], timeout: float = 8.0) -> str:
+        adb_parts = ["adb"] + (["-s", self.serial] if self.serial else []) + args
+        adb_cmd = " ".join(shlex.quote(a) for a in adb_parts)
+        remote = f"source ~/dev/toolchain/env.sh >/dev/null 2>&1; {adb_cmd}"
+        ssh_cmd = [
+            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+            "-o", "ControlMaster=auto",
+            "-o", "ControlPath=/tmp/heckler-tui-ssh-%C",
+            "-o", "ControlPersist=300",
+            self.host, remote,
+        ]
+        with self.lock:
+            try:
+                p = subprocess.run(ssh_cmd, capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                raise AgentError(f"ssh/adb timeout after {timeout:.0f}s")
+            except FileNotFoundError:
+                raise AgentError("ssh not found on this host")
+        if p.returncode != 0:
+            lines = (p.stderr or p.stdout or "").strip().splitlines()
+            raise AgentError(lines[-1] if lines else f"ssh exit {p.returncode}")
+        return p.stdout
+
+    def broadcast(self, cmd: str, extras: dict[str, str] | None = None, timeout: float = 6.0) -> str:
+        args = ["shell", "am", "broadcast", "-a", self.CMD_ACTION, "-p", self.package, "--es", "cmd", cmd]
+        for k, v in (extras or {}).items():
+            args += ["--es", k, str(v)]
+        out = self._run_adb(args, timeout=timeout)
+        m = re.search(r'data="(.*)"', out, re.DOTALL)
+        if not m:
+            raise AgentError("no broadcast result: " + out.strip().replace("\n", " ")[:100])
+        return m.group(1)
+
+    def snapshot(self) -> dict:
+        raw = self.broadcast("snapshot", timeout=6.0)
+        try:
+            return json.loads(raw)
+        except Exception as e:
+            raise AgentError(f"bad snapshot json: {e}")
+
+    def start_activity(self, cmd: str) -> str:
+        args = ["shell", "am", "start", "-n", f"{self.package}/.AdbStartActivity", "--es", "cmd", cmd]
+        return self._run_adb(args, timeout=8.0).strip()
+
+
+class LivePoller:
+    """Background snapshot poller so ssh/adb latency never blocks key handling."""
+
+    def __init__(self, backend: SshAdbBackend, interval: float = 0.7) -> None:
+        self.backend = backend
+        self.interval = interval
+        self.stop_event = threading.Event()
+        self.lock = threading.Lock()
+        self.latest: dict | None = None
+        self.latest_error = ""
+        self.version = 0
+        self.thread = threading.Thread(target=self._loop, name="heckler-tui-poll", daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+
+    def _loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                snap = self.backend.snapshot()
+                with self.lock:
+                    self.latest = snap
+                    self.latest_error = ""
+                    self.version += 1
+            except Exception as e:
+                with self.lock:
+                    self.latest_error = str(e)
+                    self.version += 1
+            self.stop_event.wait(self.interval)
+
+    def pop_update(self, applied: int) -> tuple[int, dict | None, str]:
+        with self.lock:
+            if self.version == applied:
+                return applied, None, ""
+            return self.version, self.latest, self.latest_error
+
+    def force_refresh(self) -> None:
+        # trigger an immediate poll when an interactive command was just sent
+        try:
+            snap = self.backend.snapshot()
+            with self.lock:
+                self.latest = snap
+                self.latest_error = ""
+                self.version += 1
+        except Exception as e:
+            with self.lock:
+                self.latest_error = str(e)
+                self.version += 1
+
+
+class LiveState(DemoState):
+    """Read-only TUI view model populated from heckler-agent snapshots."""
+
+    def __init__(self, host: str) -> None:
+        self.is_live = True
+        self.connection_error = ""
+        self.next_label = ""
+        self.device = "connecting…"
+        self.agent = f"heckler-agent · adb via {host}"
+        self.run_id = "—"
+        self.mode = ""
+        self.running = False
+        self.paused = False
+        self.finished = False
+        self.finish_reason = ""
+        self.budget_s = 0
+        self.elapsed = 0.0
+        self.rng = random.Random(1)
+        self.steps = [DemoStep("", "idle", 0.0, {})]
+        self.step_idx = 0
+        self.step_elapsed = 0.0
+        self.intensities = {k: 0.0 for k in STRESSORS}
+        self.events: list[EventRec] = []
+        self.gaps: list[GapRec] = []
+        self.audio_stops: list[AudioStopRec] = []
+        self.combos: list[tuple[str, bool, str]] = []
+        self.thresholds: list[ThresholdRow] = []
+        self.log: list[LogEntry] = []
+        self.cpu_hist: list[float] = []
+        self.mem_hist: list[float] = []
+        self.zone_hist: list[float] = []
+        self.dbfs_hist: list[float] = []
+        self.beat_hist: list[float] = []
+        self.io_hist: list[float] = []
+        self.cpu_now = 0.0
+        self.freq_now = 0.0
+        self.mem_now = 0
+        self.zone_now = 0.0
+        self.batt_now = 0.0
+        self.batt_pct = 0
+        self.dbfs_now = 0.0
+        self.storage_free_mb = 0
+        self.io_w = 0.0
+        self.io_r = 0.0
+        self.probe_buffer = 0.0
+        self.probe_underruns = 0
+        self.probe_last = 0.0
+        self.probe_max = 0.0
+        self.probe_late_count = 0
+        self.gap_active = False
+        self.safety_label = f"{I_OK} safety OK"
+        self.safety_ok = True
+        self.capture_label = "n/a"
+        self.capture_ok = False
+        self._last_run_id: str | None = None
+        self._seen_event_ids: set[int] = set()
+        self._seen_stop_ids: set[int] = set()
+        self._seen_stop_closed: set[int] = set()
+        self._seen_gap_count = 0
+        self._prev_title = ""
+        self._prev_running = False
+        self._last_tel_seq: int | None = None
+
+    def _reset_run(self) -> None:
+        self.events = []
+        self.gaps = []
+        self.audio_stops = []
+        self.combos = []
+        self.thresholds = []
+        self.cpu_hist = []
+        self.mem_hist = []
+        self.zone_hist = []
+        self.dbfs_hist = []
+        self.beat_hist = []
+        self.io_hist = []
+        self._seen_event_ids = set()
+        self._seen_stop_ids = set()
+        self._seen_stop_closed = set()
+        self._seen_gap_count = 0
+        self._last_tel_seq = None
+
+    def add_log(self, level: str, source: str, text: str) -> None:
+        self.log.append(LogEntry(self.elapsed, level, source, text))
+        if len(self.log) > 400:
+            self.log = self.log[-400:]
+
+    def add_local_note(self, text: str) -> None:
+        self.add_log("NOTE", "host", text.strip())
+
+    @staticmethod
+    def _stress_from_intensities(ints: dict | None) -> str:
+        parts = []
+        for k in STRESSORS:
+            try:
+                v = float((ints or {}).get(k, 0) or 0)
+            except Exception:
+                v = 0.0
+            if v > 0.5:
+                parts.append(f"{DISPLAY[k]} {v:.0f}%")
+        return ", ".join(parts) if parts else "no stress"
+
+    @staticmethod
+    def _fnum(v, default: float = 0.0) -> float:
+        try:
+            if v is None:
+                return default
+            return float(v)
+        except Exception:
+            return default
+
+    @staticmethod
+    def _inum(v, default: int = 0) -> int:
+        try:
+            if v is None:
+                return default
+            return int(float(v))
+        except Exception:
+            return default
+
+    def update_snapshot(self, snapshot: dict) -> None:
+        self.connection_error = ""
+        st = snapshot.get("state") or {}
+        evs = snapshot.get("events") or []
+
+        dev = st.get("device") or {}
+        if dev:
+            self.device = f"{dev.get('model') or 'device'} · Android {dev.get('release') or '?'} · SDK {dev.get('sdkInt') or '?'}"
+        self.agent = f"heckler-agent {st.get('version') or '?'} · {st.get('package') or 'dev.stefan.heckler'} · adb via {self.agent.split('adb via ')[-1] if 'adb via ' in self.agent else 'iMac'}"
+
+        run_id = st.get("runId") or "—"
+        if run_id != self._last_run_id:
+            self._last_run_id = run_id if run_id != "—" else None
+            self._reset_run()
+            self._prev_title = ""
+            self._prev_running = False
+            self.log = []
+            if run_id != "—":
+                self.log.append(LogEntry(0.0, "INFO", "host", f"connected to heckler-agent · run {run_id}"))
+        self.run_id = run_id
+        self.mode = st.get("mode") or ""
+        self.running = bool(st.get("running"))
+        self.finished = bool(st.get("finished"))
+        self.finish_reason = st.get("finishReason") or ""
+        self.budget_s = self._inum(st.get("budgetSec"))
+        self.elapsed = self._fnum(st.get("elapsedMs")) / 1000.0
+        phase = st.get("phase") or {}
+        title = phase.get("title") or "idle"
+        self.next_label = phase.get("next") or ""
+        hold = self._fnum(phase.get("holdSec"))
+        dwell = self._fnum(phase.get("dwellElapsedSec"))
+        targets_raw = st.get("targets") or {}
+        targets = {k: self._fnum(targets_raw.get(k)) for k in STRESSORS}
+        self.steps = [DemoStep(str(phase.get("kind") or ""), title, hold, targets)]
+        self.step_idx = 0
+        self.step_elapsed = dwell
+        ints_raw = st.get("intensities") or {}
+        self.intensities = {k: self._fnum(ints_raw.get(k)) for k in STRESSORS}
+
+        if self.running and not self._prev_running:
+            self.add_log("INFO", "agent", f"{self.mode or 'run'} session started · run {self.run_id}")
+        if not self.running and self._prev_running:
+            self.add_log("STEP", "agent", f"run finished · {self.finish_reason or 'stopped'}")
+        if self.running and title != self._prev_title:
+            self.add_log("STEP", "agent", title)
+        self._prev_running = self.running
+        self._prev_title = title
+
+        # telemetry (appended once per new sample seq)
+        tel = st.get("telemetry") or {}
+        if tel:
+            seq = self._inum(tel.get("seq"), -1)
+            if self._last_tel_seq is None or seq != self._last_tel_seq:
+                self._last_tel_seq = seq
+                self.cpu_now = self._fnum(tel.get("appCpuPct"))
+                self.freq_now = self._fnum(tel.get("freqLoadPct"))
+                self.mem_now = self._inum(tel.get("memAvailableMb"))
+                self.zone_now = self._fnum(tel.get("thermalZoneMaxC"))
+                self.batt_now = self._fnum(tel.get("batteryTempC"))
+                self.batt_pct = self._inum(tel.get("batteryPct"))
+                dbfs = tel.get("dbfs")
+                self.dbfs_now = self._fnum(dbfs, -120.0) if dbfs is not None else -120.0
+                self.storage_free_mb = self._inum(tel.get("storageFreeMb"))
+                self.io_w = self._fnum(tel.get("ioWriteMb"))
+                self.io_r = self._fnum(tel.get("ioReadMb"))
+                self.cpu_hist.append(self.cpu_now)
+                self.mem_hist.append(float(self.mem_now))
+                self.zone_hist.append(self.zone_now)
+                self.dbfs_hist.append(self.dbfs_now)
+                self.io_hist.append(self.io_w)
+                for arr in (self.cpu_hist, self.mem_hist, self.zone_hist, self.dbfs_hist, self.io_hist):
+                    if len(arr) > 80:
+                        del arr[:-80]
+        cap = st.get("capture") or {}
+        self.gap_active = bool(cap.get("gapActive"))
+        cap_state = cap.get("state") or "tap-only"
+        self.capture_label = cap_state if len(cap_state) <= 18 else cap_state[:17] + "…"
+        self.capture_ok = cap_state.startswith("listening")
+        safety = st.get("safety") or {}
+        self.safety_ok = bool(safety.get("ok", True))
+        self.safety_label = f"{I_OK} safety OK" if self.safety_ok else f"{I_WARN} SAFETY LIMIT HIT"
+
+        # thresholds
+        ths: list[ThresholdRow] = []
+        for t in st.get("thresholds") or []:
+            levels = [str(int(x) if float(x).is_integer() else x) for x in (t.get("levels") or [])]
+            ths.append(ThresholdRow(
+                str(t.get("stressor") or "?"), levels,
+                [self._inum(x) for x in (t.get("trials") or [])],
+                [self._inum(x) for x in (t.get("cutOuts") or [])],
+                str(t.get("outcome") or ""),
+                confirmed=t.get("confirmedLevel") is not None,
+            ))
+        self.thresholds = ths
+
+        # combinations
+        combos: list[tuple[str, bool, str]] = []
+        for c in st.get("combos") or []:
+            names = [DISPLAY.get(str(x), str(x)) for x in (c.get("stressors") or [])]
+            title_c = ("triple " if len(names) >= 3 else "combo ") + " + ".join(names)
+            cut = bool(c.get("cutOut"))
+            combos.append((title_c, cut, "cutout (attributed to combination)" if cut else "no cutout"))
+        self.combos = combos
+
+        # cutout events (from snapshot's event list)
+        new_events: list[EventRec] = []
+        for e in evs:
+            eid = self._inum(e.get("id"))
+            stress = self._stress_from_intensities(e.get("intensities"))
+            ev = EventRec(
+                eid, self._fnum(e.get("tMs")) / 1000.0, str(e.get("source") or "?"),
+                str(e.get("phaseText") or ""), stress, str(e.get("attribution") or ""),
+                bool(e.get("undone")),
+            )
+            new_events.append(ev)
+            if eid not in self._seen_event_ids:
+                self._seen_event_ids.add(eid)
+                self.add_log("EVENT", "host", f"cutout #{eid} [{ev.source}] · {stress} · {ev.phase}")
+        self.events = new_events
+
+        # audio stop records
+        stops: list[AudioStopRec] = []
+        for s in st.get("audioStops") or []:
+            sid = self._inum(s.get("id"))
+            t_start = self._fnum(s.get("tStartMs")) / 1000.0
+            t_end_raw = s.get("tEndMs")
+            t_end = self._fnum(t_end_raw) / 1000.0 if t_end_raw is not None else None
+            stress = self._stress_from_intensities(s.get("intensities"))
+            rec = AudioStopRec(sid, t_start, t_end, str(s.get("phaseText") or ""), stress, bool(s.get("recovered")))
+            stops.append(rec)
+            if sid not in self._seen_stop_ids:
+                self._seen_stop_ids.add(sid)
+                self.add_log("EVENT", "host", f"{I_PAUSE} audio STOPPED (,) · {stress} · {rec.phase}")
+            if rec.recovered and sid not in self._seen_stop_closed:
+                self._seen_stop_closed.add(sid)
+                self.add_log("EVENT", "host", f"{I_PLAY} audio CONTINUED (.) after {rec.duration(self.elapsed):.1f} s")
+        self.audio_stops = stops
+
+        # objective gaps: state only carries count + last; accumulate on count growth
+        gaps_state = st.get("objectiveGaps") or {}
+        gcount = self._inum(gaps_state.get("count"))
+        if gcount < self._seen_gap_count:
+            self.gaps = []
+            self._seen_gap_count = 0
+        if gcount > self._seen_gap_count:
+            last = gaps_state.get("last") or {}
+            if last:
+                g = GapRec(
+                    self._fnum(last.get("tStartMs")) / 1000.0,
+                    self._inum(last.get("durationMs")),
+                    self._fnum(last.get("minDbfs"), float("nan")),
+                    str(last.get("phaseText") or ""),
+                )
+                self.gaps.append(g)
+                self.add_log("EVENT", "capture", f"objective gap {g.duration_ms} ms during {g.phase}")
+            else:
+                # count grew but no last payload; record placeholder count via dummy gap is avoided
+                pass
+            self._seen_gap_count = gcount
+
+
+# ---------------------------------------------------------------------------
 # layout: frame = list of rows, each row = list of Seg
 # ---------------------------------------------------------------------------
 
@@ -705,10 +1116,13 @@ def build_analysis_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     metric_row(f" {I_VOL} Audio", demo.dbfs_hist, f"{demo.dbfs_now:.1f} dBFS",
                audio_detail, audio_val_style, audio_curve_style)
 
-    beat_style = "warn" if demo.probe_last > 1.05 else "good"
-    metric_row(f" {I_HEART} Probe", [v * 10.0 for v in demo.beat_hist], f"{demo.probe_last:.2f} s",
-               f"max {demo.probe_max:.2f} s · buf {demo.probe_buffer:.0f}% · ur {demo.probe_underruns}",
-               beat_style, beat_style)
+    if demo.is_live:
+        metric_row(f" {I_HEART} Probe", [], "—", "probe not connected (heckler-plugin later)", "dim", "dim")
+    else:
+        beat_style = "warn" if demo.probe_last > 1.05 else "good"
+        metric_row(f" {I_HEART} Probe", [v * 10.0 for v in demo.beat_hist], f"{demo.probe_last:.2f} s",
+                   f"max {demo.probe_max:.2f} s · buf {demo.probe_buffer:.0f}% · ur {demo.probe_underruns}",
+                   beat_style, beat_style)
 
     metric_row(f" {I_DISK} Storage", demo.io_hist, f"{demo.storage_free_mb / 1024:.1f} GB free",
                f"io w {demo.io_w:.1f} / r {demo.io_r:.1f} MB",
@@ -905,10 +1319,15 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
         key("u", "undo last cutout")
         key("s", "stop run" + (" — press s again!" if stop_armed else " (2 taps)"),
             "warn" if stop_armed else "default")
+    elif demo.is_live:
+        key("a", "start auto session", "accent")
+        key("m", "start manual session", "accent")
+        out.append([Seg("  run finished: " + (demo.finish_reason or "stopped"), "dim")])
     else:
         key("r", "restart demo", "accent")
         out.append([Seg("  run finished: " + (demo.finish_reason or "stopped"), "dim")])
-    key("p", "pause / resume demo" + (" [paused]" if demo.paused else ""))
+    if not demo.is_live:
+        key("p", "pause / resume demo" + (" [paused]" if demo.paused else ""))
     key("f", "freeze view" + (" [frozen]" if frozen else ""))
     key("t", "key repeat test")
     key("n", "add note (command)")
@@ -933,7 +1352,16 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
         out.append([Seg("", "dim")])
     out.append([])
     head(f"{I_CLOCK} UP NEXT")
-    if demo.running and demo.step_idx + 1 < len(demo.steps):
+    if demo.is_live:
+        if demo.running:
+            txt = demo.next_label or "(none reported)"
+            wrapped = textwrap.wrap(txt, width=max(10, inner_w - 3)) or [""]
+            out.append([Seg("  ", "dim"), Seg(wrapped[0], "default")])
+            for extra in wrapped[1:]:
+                out.append([Seg("    ", "dim"), Seg(extra, "dim")])
+        else:
+            out.append([Seg("  " + ("press a for auto or m for manual" if not demo.running else "idle"), "dim")])
+    elif demo.running and demo.step_idx + 1 < len(demo.steps):
         for i, st in enumerate(demo.steps[demo.step_idx + 1: demo.step_idx + 4]):
             marker = "then " if i == 0 else "     "
             prefix = f"  {marker}{st.hold:>3.0f} s  "
@@ -956,15 +1384,21 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     head(f"{I_HEART} STATUS")
     state = "running" if demo.running else ("finished" if demo.finished else "idle")
     out.append([Seg("  state: ", "dim"), Seg(state, "good" if demo.running else "warn")])
-    out.append([Seg("  button: ", "dim"), Seg("overlay (sim)", "default")])
+    out.append([Seg("  button: ", "dim"), Seg("overlay" if demo.is_live else "overlay (sim)", "default")])
     out.append([Seg("  capture: ", "dim"), Seg("listening", "good")])
-    out.append([Seg("  link: ", "dim"), Seg("mock adb bridge", "default")])
+    if demo.is_live:
+        if demo.connection_error:
+            out.append([Seg("  link: ", "dim"), Seg("ERROR " + demo.connection_error[:max(10, inner_w - 12)], "bad")])
+        else:
+            out.append([Seg("  link: ", "dim"), Seg("live via adb (iMac)", "good")])
+    else:
+        out.append([Seg("  link: ", "dim"), Seg("mock adb bridge", "default")])
     return out
 
 
 def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
     # row 1 — identity bar
-    demo_badge = "DEMO DATA — FICTITIOUS"
+    demo_badge = "LIVE AGENT DATA" if demo.is_live else "DEMO DATA — FICTITIOUS"
     left = f" {I_TERM} heckler-tui 0.1.0-draft"
     mid = f"  ·  {I_WARN} {demo_badge}  ·  {I_COGS} {demo.agent}"
     right = f"  ·  {I_CHIP} {demo.device}"
@@ -1003,21 +1437,26 @@ def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
         parts.append(("  │  PAUSED", "warn"))
     if frozen:
         parts.append(("  │  VIEW FROZEN", "warn"))
+    if demo.is_live and demo.connection_error:
+        parts.append(("  │  DISCONNECTED", "bad"))
     row2 = pad_segments([Seg(t, s) for t, s in parts], width)
 
     # row 3 — vitals strip
-    safety = f"{I_OK} safety OK"
+    safety = demo.safety_label
     vital = [
         (f" {I_TEMP} SoC ", "dim"), (f"{demo.zone_now:.1f}°C", "warn" if demo.zone_now >= 76 else "default"),
         (" (limit 80)  │  batt ", "dim"), (f"{demo.batt_now:.1f}°C {demo.batt_pct}%", "default"),
         (f"  │  {I_CHIP} MemAvailable ", "dim"), (f"{demo.mem_now} MB", "warn" if demo.mem_now < 600 else "default"),
         ("  │  app CPU ", "dim"), (f"{demo.cpu_now:.0f}%", "default"),
         (f"  │  {I_VOL} audio ", "dim"), (f"{demo.dbfs_now:.1f} dBFS", "default"),
-        ("  │  capture ", "dim"), ("listening", "good"),
+        ("  │  capture ", "dim"), (demo.capture_label, "good" if demo.capture_ok else "dim"),
         (f"  │  {I_HEART} probe ", "dim"),
-        (f"{demo.probe_last:.2f} s", "warn" if demo.probe_last > 1.05 else "good"),
-        ("  │  ", "line"), (safety, "good"),
     ]
+    if demo.is_live:
+        vital.append(("—", "dim"))
+    else:
+        vital.append((f"{demo.probe_last:.2f} s", "warn" if demo.probe_last > 1.05 else "good"))
+    vital.extend([("  │  ", "line"), (safety, "good" if demo.safety_ok else "bad")])
     row3 = pad_segments([Seg(t, s) for t, s in vital], width)
     return [row1, row2, row3]
 
@@ -1224,10 +1663,12 @@ class CursesAttr:
 
 HELP_SECTIONS = [
     ("RUN", [
-        ("space", "report a simulated cutout at the current moment"),
+        ("space", "report a cutout at the current moment (live: sends tap to heckler-agent)"),
         (",", "audio has stopped — opens a silence interval (start time)"),
         (".", "audio has continued — closes the interval and measures duration"),
         ("u", "undo the last active cutout"),
+        ("a", "live mode only: start an auto session on the agent"),
+        ("m", "live mode only: start a manual session on the agent"),
         ("s  s", "stop the run (second press within 2 s confirms)"),
         ("r", "restart the demo after it has finished"),
         ("p", "pause / resume the demo simulation"),
@@ -1384,7 +1825,8 @@ def draw_key_test(stdscr: curses.window, attrs: CursesAttr, app: AppState,
     win.noutrefresh()
 
 
-def run_curses(demo: DemoState, start_key_test: bool = False) -> None:
+def run_curses(demo: DemoState, start_key_test: bool = False,
+               backend: SshAdbBackend | None = None) -> None:
     def _main(stdscr: curses.window) -> None:
         curses.curs_set(0)
         stdscr.keypad(True)
@@ -1396,7 +1838,20 @@ def run_curses(demo: DemoState, start_key_test: bool = False) -> None:
         except curses.error:
             pass
 
-        app = AppState(demo)
+        poller: LivePoller | None = None
+        applied_version = 0
+        if backend is not None:
+            state = LiveState(backend.host)
+            try:
+                state.update_snapshot(backend.snapshot())
+            except Exception as e:
+                state.connection_error = str(e)
+                state.add_log("WARN", "host", f"connection failed: {e}")
+            poller = LivePoller(backend)
+            poller.start()
+            app = AppState(state, backend=backend)
+        else:
+            app = AppState(demo)
         if start_key_test:
             app.key_test_active = True
         last = time.monotonic()
@@ -1406,7 +1861,17 @@ def run_curses(demo: DemoState, start_key_test: bool = False) -> None:
             now = time.monotonic()
             dt = min(0.5, max(0.0, now - last))
             last = now
-            if not app.frozen:
+            for label, res in app.pop_results():
+                app.set_msg(f"{label} → {res}")
+            if poller is not None:
+                new_ver, snap, err = poller.pop_update(applied_version)
+                if new_ver != applied_version:
+                    applied_version = new_ver
+                    if snap is not None and not err:
+                        app.demo.update_snapshot(snap)
+                    elif err:
+                        app.demo.connection_error = err
+            if not app.frozen and not app.demo.is_live:
                 app.demo.advance(dt)
 
             height, width = stdscr.getmaxyx()
@@ -1457,13 +1922,19 @@ def run_curses(demo: DemoState, start_key_test: bool = False) -> None:
                 continue
             if app.handle_key(ch, now):
                 break
+        if poller is not None:
+            poller.stop()
 
     curses.wrapper(_main)
 
 
 class AppState:
-    def __init__(self, demo: DemoState) -> None:
+    def __init__(self, demo: DemoState, backend: SshAdbBackend | None = None) -> None:
         self.demo = demo
+        self.backend = backend
+        self.live = backend is not None and demo.is_live
+        self._result_lock = threading.Lock()
+        self._cmd_results: list[tuple[str, str]] = []
         self.focus = "status"
         self.log_follow = True
         self.log_scroll = 0
@@ -1489,6 +1960,50 @@ class AppState:
 
     def set_msg(self, text: str) -> None:
         self.message = text
+
+    def pop_results(self) -> list[tuple[str, str]]:
+        with self._result_lock:
+            out = self._cmd_results
+            self._cmd_results = []
+            return out
+
+    def _push_result(self, label: str, result: str) -> None:
+        with self._result_lock:
+            self._cmd_results.append((label, result))
+
+    def _agent_cmd(self, cmd: str, extras: dict[str, str] | None = None) -> str:
+        """Send a broadcast to heckler-agent on a worker thread so the UI never blocks."""
+        if not self.live or self.backend is None:
+            return "not connected"
+        backend = self.backend
+
+        def work() -> None:
+            try:
+                res = backend.broadcast(cmd, extras)
+            except Exception as e:
+                res = f"error: {e}"
+                self.demo.connection_error = str(e)
+            self._push_result(cmd, res)
+
+        threading.Thread(target=work, name="heckler-tui-cmd", daemon=True).start()
+        return "sent"
+
+    def _agent_start(self, cmd: str) -> str:
+        if not self.live or self.backend is None:
+            return "not connected"
+        backend = self.backend
+
+        def work() -> None:
+            try:
+                backend.start_activity(cmd)
+                res = "requested"
+            except Exception as e:
+                res = f"error: {e}"
+                self.demo.connection_error = str(e)
+            self._push_result(cmd, res)
+
+        threading.Thread(target=work, name="heckler-tui-start", daemon=True).start()
+        return "requested"
 
     # -- key handling -------------------------------------------------------
 
@@ -1522,22 +2037,37 @@ class AppState:
                 self.suppressed_repeats += 1
                 return False
             if self.demo.running:
-                self.demo.tap()
-                self.set_msg("cutout logged (simulated)")
+                if self.live:
+                    r = self._agent_cmd("tap", {"source": "tui"})
+                    self.set_msg(f"{I_HAND} tap → {r}")
+                else:
+                    self.demo.tap()
+                    self.set_msg("cutout logged (simulated)")
             else:
                 self.set_msg("run is not active")
         elif ch == ord(","):
-            err = self.demo.mark_audio_stopped()
-            self.set_msg(err if err else f"{I_PAUSE} audio stop marked — press '.' when audio returns")
-        elif ch == ord("."):
-            err = self.demo.mark_audio_continued()
-            if err:
-                self.set_msg(err)
+            if self.live:
+                r = self._agent_cmd("audio_stop", {"source": "tui"})
+                self.set_msg(f"{I_PAUSE} audio_stop → {r}")
             else:
-                rec = self.demo.audio_stops[-1]
-                self.set_msg(f"{I_PLAY} audio resumed after {rec.duration(self.demo.elapsed):.1f} s — stop closed")
+                err = self.demo.mark_audio_stopped()
+                self.set_msg(err if err else f"{I_PAUSE} audio stop marked — press '.' when audio returns")
+        elif ch == ord("."):
+            if self.live:
+                r = self._agent_cmd("audio_continue", {"source": "tui"})
+                self.set_msg(f"{I_PLAY} audio_continue → {r}")
+            else:
+                err = self.demo.mark_audio_continued()
+                if err:
+                    self.set_msg(err)
+                else:
+                    rec = self.demo.audio_stops[-1]
+                    self.set_msg(f"{I_PLAY} audio resumed after {rec.duration(self.demo.elapsed):.1f} s — stop closed")
         elif ch == ord("u"):
-            if self.demo.undo():
+            if self.live:
+                r = self._agent_cmd("undo")
+                self.set_msg(f"undo → {r}")
+            elif self.demo.undo():
                 self.set_msg("last cutout undone")
             else:
                 self.set_msg("nothing to undo")
@@ -1545,14 +2075,38 @@ class AppState:
             if not self.demo.running:
                 self.set_msg("run already stopped")
             elif self.stop_armed_at and now - self.stop_armed_at < 2.0:
-                self.demo.stop_run("user_stop")
+                if self.live:
+                    r = self._agent_cmd("stop")
+                    self.set_msg(f"stop requested → {r}")
+                else:
+                    self.demo.stop_run("user_stop")
+                    self.set_msg("run stopped")
                 self.stop_armed_at = 0.0
-                self.set_msg("run stopped")
             else:
                 self.stop_armed_at = now
                 self.set_msg("press s again within 2 s to stop the run")
+        elif ch == ord("a"):
+            if self.live:
+                if self.demo.running:
+                    self.set_msg("a run is already active")
+                else:
+                    r = self._agent_start("start_auto")
+                    self.set_msg(f"start_auto → {r}")
+            else:
+                self.set_msg("start_auto is only available in live mode")
+        elif ch == ord("m"):
+            if self.live:
+                if self.demo.running:
+                    self.set_msg("a run is already active")
+                else:
+                    r = self._agent_start("start_manual")
+                    self.set_msg(f"start_manual → {r}")
+            else:
+                self.set_msg("start_manual is only available in live mode")
         elif ch == ord("p"):
-            if self.demo.finished:
+            if self.live:
+                self.set_msg("pause is demo-only")
+            elif self.demo.finished:
                 self.set_msg("run finished — press r to restart demo")
             else:
                 self.demo.paused = not self.demo.paused
@@ -1561,7 +2115,7 @@ class AppState:
             self.frozen = not self.frozen
             if self.frozen:
                 self.frozen_snapshot = copy.deepcopy(self.demo)
-                self.set_msg("view frozen (demo continues)")
+                self.set_msg("view frozen (live data continues underneath)" if self.live else "view frozen (demo continues)")
             else:
                 self.frozen_snapshot = None
                 self.set_msg("view unfrozen")
@@ -1579,7 +2133,9 @@ class AppState:
             self.key_test_active = True
             self.key_test_times = []
         elif ch == ord("r"):
-            if not self.demo.running:
+            if self.live:
+                self.set_msg("restart is demo-only")
+            elif not self.demo.running:
                 self.demo = DemoState()
                 self.frozen = False
                 self.frozen_snapshot = None
@@ -1712,6 +2268,21 @@ class AppState:
         cmd = parts[0].lower()
         arg = parts[1] if len(parts) > 1 else ""
         demo = self.demo
+        if self.live:
+            if cmd in ("tap", "undo", "stop", "audio_stop", "audio_continue"):
+                extras = {"source": "tui"} if cmd in ("tap", "audio_stop", "audio_continue") else None
+                r = self._agent_cmd(cmd, extras)
+                self.set_msg(f"{cmd} → {r}")
+                return
+            if cmd in ("start", "start_auto", "auto"):
+                self.set_msg(f"start_auto → {self._agent_start('start_auto')}")
+                return
+            if cmd in ("start_manual", "manual"):
+                self.set_msg(f"start_manual → {self._agent_start('start_manual')}")
+                return
+            if cmd in ("pause", "resume", "restart"):
+                self.set_msg(f"{cmd} is demo-only")
+                return
         if cmd == "tap":
             demo.tap()
             self.set_msg("cutout logged (simulated)")
@@ -1779,20 +2350,30 @@ def print_snapshot(demo: DemoState, width: int, height: int) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="heckler-tui draft (demo data, no device connection yet)")
-    parser.add_argument("--demo", action="store_true", help="run the interactive demo (default)")
-    parser.add_argument("--snapshot", action="store_true", help="print a static plain-text preview and exit")
+    parser = argparse.ArgumentParser(description="heckler-tui — live agent dashboard (or --demo with fictitious data)")
+    parser.add_argument("--demo", action="store_true", help="run the interactive demo with invented data")
+    parser.add_argument("--live", "--agent", dest="live", action="store_true",
+                        help="connect to heckler-agent over ssh -> adb on the iMac (default interactive mode)")
+    parser.add_argument("--host", default=os.environ.get("HECKLER_SSH_HOST", "stefan@10.0.1.9"),
+                        help="ssh host where adb and the phone live (default stefan@10.0.1.9)")
+    parser.add_argument("--serial", default=os.environ.get("HECKLER_ADB_SERIAL", ""),
+                        help="optional adb serial when several devices are attached")
+    parser.add_argument("--snapshot", action="store_true", help="print a static demo preview and exit")
     parser.add_argument("--key-test", action="store_true", help="open the key repeat test panel immediately")
     parser.add_argument("--width", type=int, default=175, help="snapshot width in columns (default 175)")
     parser.add_argument("--height", type=int, default=60, help="snapshot height in rows (default 60)")
     args = parser.parse_args(argv)
 
-    demo = DemoState()
     if args.snapshot:
-        print_snapshot(demo, args.width, args.height)
+        print_snapshot(DemoState(), args.width, args.height)
         return 0
+    live_mode = args.live or not (args.demo or args.key_test)
     try:
-        run_curses(demo, start_key_test=args.key_test)
+        if live_mode:
+            backend = SshAdbBackend(host=args.host, serial=args.serial or None)
+            run_curses(DemoState(), start_key_test=args.key_test, backend=backend)
+        else:
+            run_curses(DemoState(), start_key_test=args.key_test)
     except KeyboardInterrupt:
         pass
     return 0
