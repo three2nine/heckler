@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.6.1"
+TUI_VERSION = "2.7.1"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -2494,6 +2494,9 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     key("f", "freeze view" + (" [frozen]" if frozen else ""))
     key("t", "key repeat test")
     if demo.is_live:
+        _agent_up = bool(getattr(demo, "agent_running", True) and not getattr(demo, "connection_error", ""))
+        key("e", "heckler-agent " + ("ON — press to stop" if _agent_up else "OFF — press to start"),
+            "warn" if _agent_up else "good")
         key("b", "prepare player (plugin: play + bg off)", "plugin")
         key("c", "toggle app churn (monitor / run)", "events")
         key("o", "toggle objective gap capture (ADB)", "capture")
@@ -2558,8 +2561,10 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     out.append([Seg("  capture: ", "dim"),
                 Seg("ON — listening" if demo.capture_ok else "OFF — tap-only", "capture")])
     out.append([Seg("  monitor CPU: ", "dim"),
+                Seg(f"{I_CIRCLE} ", "bad" if demo.monitor_cpu else "green_hi"),
                 Seg("ON 100%" if demo.monitor_cpu else "off", "warn" if demo.monitor_cpu else "dim")])
     out.append([Seg("  monitor mem: ", "dim"),
+                Seg(f"{I_CIRCLE} ", "bad" if demo.monitor_mem else "green_hi"),
                 Seg("ON 100%" if demo.monitor_mem else "off", "warn" if demo.monitor_mem else "dim")])
     wifi = bool(getattr(demo, "wifi_active", False))
     mobile = bool(getattr(demo, "mobile_active", False))
@@ -2867,6 +2872,14 @@ def build_dashboard_lines(demo: DemoState, inner_w: int, include_now_playing: bo
     else:
         item(I_VOL, "capture O", "off", "dim", "warn")
 
+    section("MONITOR LOAD")
+    m_cpu = bool(getattr(demo, "monitor_cpu", False))
+    m_mem = bool(getattr(demo, "monitor_mem", False))
+    item(I_BOLT, "CPU load", "ON 100%" if m_cpu else "off", "bad" if m_cpu else "dim",
+         "bad" if m_cpu else "good")
+    item(I_CHIP, "memory load", "ON 100%" if m_mem else "off", "bad" if m_mem else "dim",
+         "bad" if m_mem else "good")
+
     section("SAFETY")
     item(I_OK if demo.safety_ok else I_WARN, "safety", "ok" if demo.safety_ok else "LIMIT HIT",
          "good" if demo.safety_ok else "bad", "good" if demo.safety_ok else "bad")
@@ -3131,6 +3144,9 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
         key(left, "r", "restart demo", "accent")
         left.append([Seg("  finished: " + (demo.finish_reason or "stopped"), "dim")])
     if demo.is_live:
+        _agent_up = bool(getattr(demo, "agent_running", True) and not getattr(demo, "connection_error", ""))
+        key(left, "e", "heckler-agent " + ("ON — press to stop" if _agent_up else "OFF — press to start"),
+            "warn" if _agent_up else "good")
         key(left, "b", "prepare player (play+bg off)", "plugin")
         key(left, "c", "toggle app churn (monitor / run)", "events")
         key(left, "o", "toggle objective gap capture (ADB)", "capture")
@@ -3194,8 +3210,10 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
     right.append([Seg("  capture: ", "dim"),
                   Seg("ON — listening" if demo.capture_ok else "OFF — tap-only", "capture")])
     right.append([Seg("  monitor CPU: ", "dim"),
+                  Seg(f"{I_CIRCLE} ", "bad" if demo.monitor_cpu else "green_hi"),
                   Seg("ON 100%" if demo.monitor_cpu else "off", "warn" if demo.monitor_cpu else "dim")])
     right.append([Seg("  monitor mem: ", "dim"),
+                  Seg(f"{I_CIRCLE} ", "bad" if demo.monitor_mem else "green_hi"),
                   Seg("ON 100%" if demo.monitor_mem else "off", "warn" if demo.monitor_mem else "dim")])
     if demo.is_live and getattr(demo, "churn_info", ""):
         ch = demo.churn_info
@@ -3569,6 +3587,7 @@ HELP_SECTIONS = [
         ("b", "live mode only: ask plugin to prepare the player (play + background scans/song detection off)"),
         ("c", "live mode only: toggle app churn (monitor mode starts/stops launches; a=no churn, A=with churn)"),
         ("o", "live mode only: toggle objective gap capture in monitor mode via ADB; tests auto-enable it"),
+        ("e", "live mode only: toggle heckler-agent on/off on the phone (single key; startup auto-starts it)"),
         ("1", "live monitor mode only: toggle full CPU load 100% (disabled for tests and stays off afterwards)"),
         ("2", "live monitor mode only: toggle full memory load 100% (disabled for tests and stays off afterwards)"),
         ("p", "live mode only: toggle PROBE view (plugin telemetry / preflight status)"),
@@ -3806,7 +3825,8 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
                 app.demo.phone_connected = bool(_link.get("phone", False))
                 app.demo.agent_running = bool(_link.get("agent", False))
                 if (app.demo.connection_error and app.demo.phone_connected
-                        and not app.demo.agent_running and time.monotonic() >= next_agent_relaunch_at):
+                        and not app.demo.agent_running and not app.user_agent_disabled
+                        and time.monotonic() >= next_agent_relaunch_at):
                     next_agent_relaunch_at = time.monotonic() + 5.0
                     app.demo.add_log("WARN", "host", "heckler-agent not running — relaunching it on the phone")
                     _backend = backend
@@ -3824,6 +3844,7 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
                 app.demo.active_audio_title = str(_ai.get("title") or "")
                 app.demo.active_audio_artist = str(_ai.get("subtitle") or "")
             if app.live:
+                app.sync_monitor_pending()
                 app.demo.audio_mode = app.audio_mode()
             for lvl, src, txt in app.pop_churn_events():
                 app.demo.add_log(lvl, src, txt)
@@ -3934,6 +3955,10 @@ class AppState:
         self.auto_profile: dict = {}
         self.churn_config: dict = {}
         self.churn_monitor: bool = False          # c toggle: churn active in monitor mode
+        self.user_agent_disabled: bool = False    # e toggle: user explicitly disabled heckler-agent
+        self._monitor_lock = threading.Lock()
+        self._monitor_cmd_lock = threading.Lock()
+        self.monitor_pending: dict[str, tuple[bool, float]] = {}
         self.run_churn_override: bool | None = None  # a=False (no churn), A=True (with churn), m=None (use c state)
         self.churn_worker: AppChurnWorker | None = None
         self.keep_awake_active: bool = False
@@ -4102,6 +4127,8 @@ class AppState:
         if self.demo.running:
             return "run active — objective gap capture is automatic during tests"
         self.capture_monitor = bool(on)
+        if self.capture_monitor:
+            self.user_agent_disabled = False
         self._send_capture(self.capture_monitor)
         if self.capture_monitor:
             return "objective gap capture ON — enabling via ADB (appops PROJECT_MEDIA + capture_on)…"
@@ -4117,22 +4144,114 @@ class AppState:
                      and not bool(getattr(self.demo, "connection_error", "")))
         return self.set_capture(not actual_on)
 
+    def toggle_agent(self) -> str:
+        if not self.live or self.backend is None:
+            return "agent control is only available in live mode"
+        agent_up = bool(getattr(self.demo, "agent_running", False)
+                        and not getattr(self.demo, "connection_error", ""))
+        backend = self.backend
+        if agent_up:
+            if self.demo.running:
+                return "run active — stop the run before disabling heckler-agent"
+            self.user_agent_disabled = True
+            if self.churn_worker is not None and self.churn_worker.active:
+                self.churn_worker.stop()
+            self.churn_monitor = False
+            self.run_churn_override = None
+            self.capture_monitor = False
+            self.capture_run_override = None
+            self.keep_awake_active = False
+            self.demo.capture_ok = False
+            self.demo.capture_label = "tap-only"
+            self.clear_monitor_pending()
+            self.demo.monitor_cpu = False
+            self.demo.monitor_mem = False
+            self.demo.add_log("INFO", "host", "heckler-agent disabled by user (e) — monitor churn/capture/loads stopped")
+
+            def work() -> None:
+                try:
+                    backend.broadcast("keep_awake_off", timeout=3.0)
+                except Exception:
+                    pass
+                try:
+                    backend.shell(["input", "keyevent", "KEYCODE_HOME"], timeout=4.0)
+                except Exception:
+                    pass
+                try:
+                    backend.force_stop_agent()
+                    res = "stopped on phone"
+                except Exception as e:
+                    res = f"error: {e}"
+                self._push_result("agent OFF", res)
+
+            threading.Thread(target=work, name="heckler-tui-agent-off", daemon=True).start()
+            return "heckler-agent OFF — stopping on phone (press e again to start)"
+        self.user_agent_disabled = False
+
+        def work_on() -> None:
+            try:
+                backend.start_agent()
+                res = "launched on phone"
+            except Exception as e:
+                res = f"error: {e}"
+            self._push_result("agent ON", res)
+
+        threading.Thread(target=work_on, name="heckler-tui-agent-on", daemon=True).start()
+        return "heckler-agent ON — launching on phone (press e again to stop)"
+
     def toggle_monitor_load(self, which: str) -> str:
         if not self.live or self.backend is None:
             return "monitor load is only available in live mode"
         if self.demo.running:
             return "run active — monitor CPU/memory loads stay off during tests"
-        if which == "cpu":
-            want = not bool(getattr(self.demo, "monitor_cpu", False))
-            cmd = "monitor_cpu_on" if want else "monitor_cpu_off"
-            self.demo.monitor_cpu = want
-            r = self._agent_cmd(cmd)
-            return f"monitor CPU 100% {'ON' if want else 'OFF'} → {r}"
-        want = not bool(getattr(self.demo, "monitor_mem", False))
-        cmd = "monitor_mem_on" if want else "monitor_mem_off"
-        self.demo.monitor_mem = want
-        r = self._agent_cmd(cmd)
-        return f"monitor memory 100% {'ON' if want else 'OFF'} → {r}"
+        backend = self.backend
+        now = time.monotonic()
+        with self._monitor_lock:
+            cur = bool(self.demo.monitor_cpu if which == "cpu" else self.demo.monitor_mem)
+            pend = self.monitor_pending.get(which)
+            if pend is not None and pend[1] > now:
+                cur = pend[0]
+            want = not cur
+            self.monitor_pending[which] = (want, now + 4.0)
+            if which == "cpu":
+                self.demo.monitor_cpu = want
+                cmd = "monitor_cpu_on" if want else "monitor_cpu_off"
+            else:
+                self.demo.monitor_mem = want
+                cmd = "monitor_mem_on" if want else "monitor_mem_off"
+
+        def work() -> None:
+            with self._monitor_cmd_lock:
+                try:
+                    res = backend.broadcast(cmd, timeout=5.0)
+                except Exception as e:
+                    res = f"error: {e}"
+                self._push_result(f"monitor {which} {'ON' if want else 'OFF'}", res)
+
+        threading.Thread(target=work, name="heckler-tui-monitor-load", daemon=True).start()
+        label = "CPU" if which == "cpu" else "memory"
+        return f"monitor {label} 100% {'ON' if want else 'OFF'} → sent"
+
+    def sync_monitor_pending(self) -> None:
+        """Keep optimistic monitor-load state until a fresh agent snapshot confirms it (or timeout)."""
+        if not self.monitor_pending:
+            return
+        now = time.monotonic()
+        with self._monitor_lock:
+            for which in list(self.monitor_pending.keys()):
+                want, exp = self.monitor_pending[which]
+                actual = bool(self.demo.monitor_cpu if which == "cpu" else self.demo.monitor_mem)
+                if actual == want or now > exp:
+                    del self.monitor_pending[which]
+                else:
+                    if which == "cpu":
+                        self.demo.monitor_cpu = want
+                    else:
+                        self.demo.monitor_mem = want
+
+    def clear_monitor_pending(self) -> None:
+        with self._monitor_lock:
+            self.monitor_pending.clear()
 
     def sync_capture(self, run_now: bool, prev_run_active: bool) -> None:
         if not self.live or self.backend is None:
@@ -4364,6 +4483,8 @@ class AppState:
         extra = getattr(self, "auto_args", []) if cmd == "start_auto" else None
         had_monitor_load = bool(getattr(self.demo, "monitor_cpu", False) or getattr(self.demo, "monitor_mem", False))
         if cmd in ("start_auto", "start_manual"):
+            self.user_agent_disabled = False
+            self.clear_monitor_pending()
             self.demo.monitor_cpu = False
             self.demo.monitor_mem = False
             if had_monitor_load:
@@ -4572,6 +4693,11 @@ class AppState:
                 self.set_msg(self.toggle_capture())
             else:
                 self.set_msg("objective gap capture is only available in live mode")
+        elif ch == ord("e"):
+            if self.live:
+                self.set_msg(self.toggle_agent())
+            else:
+                self.set_msg("agent control is only available in live mode")
         elif ch == ord("1"):
             if self.live:
                 self.set_msg(self.toggle_monitor_load("cpu"))
@@ -4815,6 +4941,9 @@ class AppState:
                 return
             if cmd in ("monitor_cpu", "monitor_mem", "monitor_memory"):
                 self.set_msg(self.toggle_monitor_load("cpu" if cmd == "monitor_cpu" else "memory"))
+                return
+            if cmd in ("agent", "agent_toggle"):
+                self.set_msg(self.toggle_agent())
                 return
             if cmd in ("pause", "resume", "restart"):
                 self.set_msg(f"{cmd} is demo-only")

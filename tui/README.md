@@ -98,12 +98,20 @@ heckler-tui (pi5) --ssh--> stefan@10.0.1.9 --adb--> Samsung phone --> heckler-ag
 - actions: space = `tap --es source tui`, `,` = `audio_stop`, `.` =
   `audio_continue`, `u` = `undo`, `` ` `` = `delete_last`, `s s` = `stop`,
   `p` = toggle PROBE view, `b` = plugin prepare (play + background scans off),
+  `e` = single-key toggle of heckler-agent on the phone (ON: launches
+  MainActivity; OFF: refused during an active run, otherwise stops monitor
+  churn/capture/loads, sends keep_awake_off + HOME and force-stops the agent;
+  the connection watchdog does not relaunch it until `e`/test/capture turns it
+  back on; TUI startup always auto-starts the agent),
   `o` = toggle objective gap capture in monitor mode via ADB (appops
   PROJECT_MEDIA allow + `AdbStartActivity cmd=capture_on` / `capture_stop`),
   `1` = toggle full monitor-mode CPU load 100%, `2` = toggle full
   monitor-mode memory load 100% (only while no run is active; starting any
   test disables both and they stay off afterwards until the user presses 1/2
-  again; agent safety watchdogs remain active and stop them on a limit hit),
+  again; agent safety watchdogs remain active and stop them on a limit hit;
+  toggle state is optimistically held until the agent snapshot confirms it to
+  avoid stale-snapshot inversion; dashboard MONITOR LOAD section and CONTROL
+  status show red/green control lights: red = load ON 100%, green = off),
   `a` = preflight check then start auto via `AdbStartActivity`, `A` = auto
   with app churn, `m` = preflight check then start manual; every test start
   automatically enables objective gap capture via ADB first (and restores the
@@ -113,6 +121,7 @@ heckler-tui (pi5) --ssh--> stefan@10.0.1.9 --adb--> Samsung phone --> heckler-ag
   `:audio_continue`, `:start_auto [force]`, `:start_manual [force]`,
   `:preflight`, `:prepare`, `:plugin play|background_off|prepare`,
   `:capture [on|off]` / `:objective` (same as `o`), `:monitor_cpu` / `:monitor_mem` (same as 1/2),
+  `:agent` (same as `e`),
   `:note <text>`, `:freeze`, `:follow`, `:clear`
 - plugin control: `b` / `:prepare` broadcasts `dev.stefan.heckler.PLUGIN_CONTROL`
   `cmd=prepare` to the plugin app (`plugin_package` in config): it starts
