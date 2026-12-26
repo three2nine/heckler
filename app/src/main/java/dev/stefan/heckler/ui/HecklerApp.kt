@@ -14,6 +14,10 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,11 +44,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -69,6 +76,13 @@ fun HecklerApp() {
     var overlayGranted by remember { mutableStateOf(Control.overlayAllowed(ctx)) }
     var copiedMsg by remember { mutableStateOf<String?>(null) }
     var runIds by remember { mutableStateOf(Engine.reportRunIds()) }
+    var showSplash by remember { mutableStateOf(true) }
+
+    // brief in-app splash with the wordmark before the home screen
+    LaunchedEffect(Unit) {
+        delay(1250)
+        showSplash = false
+    }
 
     fun refreshOverlay() {
         overlayGranted = Control.overlayAllowed(ctx)
@@ -245,6 +259,31 @@ fun HecklerApp() {
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 20.dp, vertical = 10.dp)
             ) { screen = it; notice = null }
         }
+        AnimatedVisibility(
+            visible = showSplash,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(420)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            SplashOverlay()
+        }
+    }
+}
+
+@Composable
+private fun SplashOverlay() {
+    Box(Modifier.fillMaxSize().background(Hk.Bg)) {
+        AuroraBackground(Modifier.fillMaxSize())
+        // splash shows the wordmark only — no logo, no tagline
+        Text(
+            "heckler",
+            color = Hk.Ink,
+            fontSize = 72.sp,
+            fontWeight = FontWeight.Light,
+            letterSpacing = (-2.4).sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.align(Alignment.Center)
+        )
     }
 }
 
@@ -252,30 +291,48 @@ fun HecklerApp() {
 private fun BottomBar(current: String, modifier: Modifier = Modifier, onSelect: (String) -> Unit) {
     val items = listOf("home" to "home", "manual" to "manual", "report" to "report", "settings" to "settings")
     val shape = RoundedCornerShape(50)
-    Row(
-        modifier.fillMaxWidth().clip(shape)
-            .background(Brush.verticalGradient(listOf(Color(0x33FFFFFF), Color(0x14FFFFFF))))
-            .border(1.dp, Color.White.copy(alpha = 0.26f), shape)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        items.forEach { (key, label) ->
-            val selected = current == key
-            Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(50))
-                    .background(if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent)
-                    .clickable { onSelect(key) }
-                    .padding(vertical = 9.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Box(
-                    Modifier.size(5.dp).clip(RoundedCornerShape(50))
-                        .background(if (selected) Hk.Accent else Color.Transparent)
-                )
-                Spacer(Modifier.height(5.dp))
-                Text(label, color = if (selected) Hk.Ink else Hk.InkDim, fontSize = 12.5.sp, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal)
+    val reduce = rememberReduceEffects()
+    val useBlur = Build.VERSION.SDK_INT >= 31 && !reduce
+    Box(modifier.fillMaxWidth().clip(shape)) {
+        // frosted bar: blurred backdrop + dark scrim so scrolling content never bleeds through
+        if (useBlur) {
+            Box(Modifier.matchParentSize().blur(24.dp, BlurredEdgeTreatment.Unbounded)) {
+                StaticAuroraBackdrop(Modifier.matchParentSize())
             }
         }
+        Box(
+            Modifier.matchParentSize().background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color(0xFF141E36).copy(alpha = if (useBlur) 0.94f else 0.97f),
+                        Color(0xFF070C18).copy(alpha = if (useBlur) 0.95f else 0.98f)
+                    )
+                )
+            )
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items.forEach { (key, label) ->
+                val selected = current == key
+                Column(
+                    Modifier.weight(1f).clip(RoundedCornerShape(50))
+                        .background(if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+                        .clickable { onSelect(key) }
+                        .padding(vertical = 9.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        Modifier.size(5.dp).clip(RoundedCornerShape(50))
+                            .background(if (selected) Hk.Accent else Color.Transparent)
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    Text(label, color = if (selected) Hk.Ink else Hk.InkDim, fontSize = 12.5.sp, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal)
+                }
+            }
+        }
+        Box(Modifier.matchParentSize().border(1.dp, Color.White.copy(alpha = 0.28f), shape))
     }
 }

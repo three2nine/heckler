@@ -121,6 +121,7 @@ object Engine {
 
     private var stopStartMono = 0L
     private var stopRampSec = 1.5f
+    private var manualAutoEndMono = 0L
     private var pendingStopReason = ""
     private var lockedUntilMono = 0L
     private var overlayActive = false
@@ -233,14 +234,25 @@ object Engine {
                 configureModule(id, mc.options)
             }
             telemetryCollector = TelemetryCollector(appCtx)
+            var allLimited = true
+            var any = false
+            var latestEnd = 0L
             for (id in Stressors.ALL) {
                 val mc = cfg[id] ?: continue
                 if (mc.enabled && mc.intensity > 0f) {
+                    any = true
                     setTarget(id, mc.intensity.coerceIn(0f, 100f), mc.rampSec, now)
                     manualDurationEnd[id] = if (mc.durationSec > 0) now + mc.durationSec * 1000L else 0L
                     manualRampSec[id] = mc.rampSec
+                    if (mc.durationSec > 0) {
+                        latestEnd = maxOf(latestEnd, now + mc.durationSec * 1000L + (mc.rampSec * 1000f).toLong() + 350L)
+                    } else {
+                        allLimited = false
+                    }
                 }
             }
+            // if every active module has a finite duration, the session finishes by itself once they are done
+            manualAutoEndMono = if (any && allLimited) latestEnd else 0L
             Log.i(TAG, "manual run $runId started: " + cfg.filter { it.value.enabled }.entries.joinToString { "${it.key}=${it.value.intensity}%" })
             publishUi(now)
             writeStateFile(now)
@@ -335,6 +347,7 @@ object Engine {
         autoUndoEventId = -1
         currentStep = null
         stopStartMono = 0L
+        manualAutoEndMono = 0L
         manualCfg = emptyMap()
         manualDurationEnd.clear(); manualRampSec.clear(); manualAttribution.clear()
         for (k in manualPeak.keys.toList()) manualPeak[k] = 0f
@@ -409,6 +422,10 @@ object Engine {
                             setTarget(id, 0f, manualRampSec[id] ?: 2f, now)
                             Log.i(TAG, "manual duration ended for $id")
                         }
+                    }
+                    if (manualAutoEndMono > 0L && now >= manualAutoEndMono && (intensities.values.maxOrNull() ?: 0f) <= 0.6f) {
+                        finishRun("manual_modules_finished", now)
+                        return
                     }
                 }
             }
@@ -527,7 +544,7 @@ object Engine {
         val now = SystemClock.elapsedRealtime()
         synchronized(lock) {
             if (!running) return
-            requestStopLocked(reason, if (reason == "user_stop" || reason == "notification_stop") 1.5f else 0.8f, now)
+            requestStopLocked(reason, if (reason == "user_stop" || reason == "notification_stop" || reason == "adb_stop") 1.5f else 0.8f, now)
         }
     }
 
@@ -977,15 +994,22 @@ object Engine {
         val phase = JSONObject()
         if (running) {
             if (mode == RunMode.AUTO && c != null && step != null) {
+                val info = c.stepInfo(now)
                 phase.put("kind", step.kind.name.lowercase())
                 phase.put("title", step.title)
                 phase.put("next", c.nextLabel())
                 phase.put("stressor", step.stressor ?: JSONObject.NULL)
                 phase.put("level", round1(step.level))
+                phase.put("levelIdx", step.levelIdx)
                 phase.put("trialNo", step.trialNo)
                 phase.put("isSham", step.isSham)
                 phase.put("combo", JSONArray(step.combo))
                 phase.put("comboLevels", JSONArray(step.comboLevels.map { round1(it) }))
+                phase.put("stepElapsedSec", round1(info?.stepElapsedSec ?: 0f))
+                phase.put("dwellElapsedSec", round1(info?.dwellElapsedSec ?: 0f))
+                phase.put("holdSec", round1(info?.holdSec ?: 0f))
+                phase.put("stepTotalSec", round1(info?.stepTotalSec ?: 0f))
+                phase.put("progress", round2(info?.progress ?: 0f))
             } else {
                 phase.put("kind", if (stopping) "ramp_down" else "manual")
                 phase.put("title", if (stopping) "ramp-down — stopping stress" else manualTitle())
@@ -1028,6 +1052,14 @@ object Engine {
         o.put("overlayActive", overlayActive)
         o.put("step", JSONObject().put("kind", step?.kind?.name?.lowercase() ?: JSONObject.NULL).put("stressor", step?.stressor ?: JSONObject.NULL).put("levelIdx", step?.levelIdx ?: -1).put("level", step?.level ?: 0f).put("trialNo", step?.trialNo ?: 0))
         o.put("cpuWorkers", modules[Stressors.CPU]?.workerCount ?: 0)
+        o.put("moduleDetails", JSONObject().also { j ->
+            for (id in Stressors.ALL) {
+                val lvl = intensities[id] ?: 0f
+                if (lvl > 0.5f || (effectiveTargets[id] ?: 0f) > 0.5f) {
+                    j.put(id, modules[id]?.detail(lvl) ?: "")
+                }
+            }
+        })
         o.put("reduceEffects", reduceEffects)
         val repId = runId
         o.put(

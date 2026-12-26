@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -89,6 +90,7 @@ fun RunScreen(
 ) {
     val ctx = LocalContext.current
     val active = Stressors.ALL.filter { (ui.intensities[it] ?: 0f) > 0.5f || (ui.targets[it] ?: 0f) > 0.5f }
+    Box(Modifier.fillMaxSize()) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding().padding(horizontal = 18.dp)
     ) {
@@ -106,7 +108,7 @@ fun RunScreen(
                 Text(if (ui.running || !ui.finished) "run" else "session complete", color = Hk.Ink, fontSize = 26.sp, fontWeight = FontWeight.Light)
                 Text(
                     when {
-                        ui.running -> "${ui.mode?.name?.lowercase() ?: "run"} session · ${ui.buttonMode} button · ${if (ui.captureListening) "gap capture on" else "tap-only"}"
+                        ui.running -> "${ui.mode?.name?.lowercase() ?: "run"} session · ${ui.buttonMode} button" + (if (ui.captureListening) " · gap capture on" else "")
                         ui.finished -> "run ${ui.runId ?: ""}"
                         else -> "idle"
                     },
@@ -159,38 +161,38 @@ fun RunScreen(
             Text("next: ${ui.nextText}", color = Hk.InkDim, fontSize = 12.5.sp, lineHeight = 17.sp)
             if (ui.detailText.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
-                Text(ui.detailText, color = Hk.InkFaint, fontSize = 11.5.sp, lineHeight = 16.sp)
+                Text(ui.detailText, color = Hk.InkFaint, fontSize = 11.5.sp, lineHeight = 16.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         }
 
         Spacer(Modifier.height(12.dp))
 
-        // cut-out card
+        // cut-out summary card (the big cut-out button itself floats in the lower-left corner)
         GlassCard(tint = Hk.Accent2, contentPadding = PaddingValues(16.dp)) {
             val events = ui.events.filter { !it.undone }
+            val last = events.lastOrNull()
             Row(verticalAlignment = Alignment.CenterVertically) {
-                BigCutoutButton(ui, Modifier.size(150.dp))
-                Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
                     Text("cut-outs", color = Hk.InkFaint, fontSize = 11.5.sp, letterSpacing = 0.4.sp)
-                    Text("${events.size}", color = Hk.Ink, fontSize = 46.sp, fontWeight = FontWeight.Light, lineHeight = 50.sp)
-                    val last = events.lastOrNull()
+                    Text("${events.size}", color = Hk.Ink, fontSize = 34.sp, fontWeight = FontWeight.Light, lineHeight = 38.sp)
                     if (last != null) {
                         Text(
                             "last at ${formatEventTime(last.tMs)} · ${last.source}",
                             color = Hk.InkDim, fontSize = 12.sp
                         )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            last.attribution.ifEmpty { last.phaseText },
-                            color = Hk.InkDim, fontSize = 11.5.sp, lineHeight = 15.sp, maxLines = 4, overflow = TextOverflow.Ellipsis
-                        )
                     } else {
-                        Text("tap the glass button the moment the audio cuts out", color = Hk.InkDim, fontSize = 12.sp, lineHeight = 16.sp)
+                        Text("tap the floating glass button when the audio cuts out", color = Hk.InkDim, fontSize = 12.sp, lineHeight = 16.sp)
                     }
-                    Spacer(Modifier.height(8.dp))
-                    GlassButton("undo last", compact = true, enabled = last != null) { Engine.undoLastTap() }
                 }
+                Spacer(Modifier.width(12.dp))
+                GlassButton("undo last", compact = true, enabled = last != null) { Engine.undoLastTap() }
+            }
+            if (last != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    last.attribution.ifEmpty { last.phaseText },
+                    color = Hk.InkDim, fontSize = 11.5.sp, lineHeight = 15.sp, maxLines = 4, overflow = TextOverflow.Ellipsis
+                )
             }
             if (ui.phaseKind == "manual" || ui.phaseKind == "ramp_down") {
                 if (ui.manualDurationsLeftSec.isNotEmpty()) {
@@ -261,14 +263,48 @@ fun RunScreen(
             "overlay button: ${if (ui.overlayActive) "floating over the target audio app" else "not shown (in-app button${if (ui.buttonMode == "foreground") " · foreground mode" else ""})"} · speaker volume keys work as trigger only while heckler is in front${if (ui.overlayActive) " — hardware trigger inactive in overlay mode" else ""}",
             color = Hk.InkFaint, fontSize = 11.sp, lineHeight = 15.sp
         )
-        Spacer(Modifier.height(110.dp))
+        Spacer(Modifier.height(200.dp))
+    }
+        if (ui.running) {
+            // floating cut-out button: pinned lower-left so the rest of the run screen scrolls freely
+            FloatingCutoutButton(
+                ui,
+                Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start = 14.dp, bottom = 14.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingCutoutButton(ui: UiState, modifier: Modifier = Modifier) {
+    val count = ui.events.count { !it.undone }
+    Box(modifier.size(124.dp), contentAlignment = Alignment.Center) {
+        // soft contact halo under the glass button
+        Canvas(Modifier.fillMaxSize()) {
+            drawCircle(
+                color = Color.Black.copy(alpha = 0.38f),
+                radius = size.minDimension * 0.44f,
+                center = Offset(size.width / 2f, size.height / 2f + 5.dp.toPx())
+            )
+        }
+        BigCutoutButton(ui, Modifier.fillMaxSize(), dense = true)
+        if (count > 0) {
+            Box(
+                Modifier.align(Alignment.TopEnd).size(32.dp).clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(Color(0xFF1B2A48), Color(0xFF0A101F))))
+                    .border(1.dp, Color.White.copy(alpha = 0.38f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("$count", color = Hk.Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
     }
 }
 
 fun formatEventTime(tMs: Long): String = "${formatElapsed((tMs / 1000).toInt())}.${(tMs % 1000) / 100}"
 
 @Composable
-fun BigCutoutButton(ui: UiState, modifier: Modifier = Modifier) {
+fun BigCutoutButton(ui: UiState, modifier: Modifier = Modifier, dense: Boolean = false) {
     val haptic = LocalHapticFeedback.current
     val ctx = LocalContext.current
     var loggedAt by remember { mutableLongStateOf(0L) }
@@ -309,7 +345,11 @@ fun BigCutoutButton(ui: UiState, modifier: Modifier = Modifier) {
             // frosted glass body
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.50f), Color.White.copy(alpha = 0.16f), Color(0xFF16223A).copy(alpha = 0.80f), Color(0xFF0A1222).copy(alpha = 0.92f)),
+                    0f to Color.White.copy(alpha = 0.60f),
+                    0.16f to Color.White.copy(alpha = 0.28f),
+                    0.42f to Color(0xFF1B2B48).copy(alpha = 0.97f),
+                    0.70f to Color(0xFF0D1729),
+                    1f to Color(0xFF080E1A),
                     center = Offset(c.x - r * 0.32f, c.y - r * 0.38f), radius = r * 1.9f
                 ),
                 radius = r, center = c
@@ -346,7 +386,7 @@ fun BigCutoutButton(ui: UiState, modifier: Modifier = Modifier) {
             Text(
                 if (showLogged) "logged" else "cut-out",
                 color = if (showLogged) Hk.Good else Hk.Ink,
-                fontSize = 23.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp
+                fontSize = if (dense) 19.sp else 23.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp
             )
             Spacer(Modifier.height(3.dp))
             Text(
@@ -354,9 +394,9 @@ fun BigCutoutButton(ui: UiState, modifier: Modifier = Modifier) {
                     showLogged -> "cut-out saved"
                     lockRemain > 0 -> "wait ${(lockRemain + 999) / 1000} s"
                     ui.phaseKind == "ramp_down" -> "ramp-down"
-                    else -> "tap when audio cuts"
+                    else -> if (dense) "tap on audio cut" else "tap when audio cuts"
                 },
-                color = Hk.InkDim, fontSize = 10.5.sp, textAlign = TextAlign.Center
+                color = Hk.InkDim, fontSize = if (dense) 9.sp else 10.5.sp, textAlign = TextAlign.Center
             )
         }
     }
@@ -440,10 +480,12 @@ private fun MetricsCard(ui: UiState) {
         }
         val avgFreq = if (t.coreFreqsMhz.isNotEmpty()) t.coreFreqsMhz.average() / 1000.0 else 0.0
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val cpuShown = if (t.cpuPct >= 0f) t.cpuPct else t.freqLoadPct
             MetricTile(
-                "cpu total", if (t.cpuPct >= 0f) "${t.cpuPct.roundToInt()}%" else "n/a",
-                "per core: ${t.perCorePct.joinToString(" ") { it.roundToInt().toString() }} · avg ${"%.2f".format(avgFreq)} GHz · ${t.workers} workers",
-                Modifier.weight(1f), if (t.cpuPct > 85f) Hk.Warn else Hk.Ink
+                if (t.cpuPct >= 0f) "cpu busy" else "cpu load (freq approx.)",
+                "${cpuShown.roundToInt()}%",
+                "per core ${t.perCorePct.joinToString(" ") { it.roundToInt().toString() }} · heckler app ${"%.0f".format(t.appCpuPct)}% · avg ${"%.2f".format(avgFreq)} GHz",
+                Modifier.weight(1f), if (cpuShown > 85f) Hk.Warn else Hk.Ink
             )
             MetricTile(
                 "memory", "${t.memAvailableMb} MB",

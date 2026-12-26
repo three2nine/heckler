@@ -45,6 +45,7 @@ object ReportWriter {
         reason == "user_stop" -> "stopped by user (STOP)"
         reason == "notification_stop" -> "stopped from the foreground notification"
         reason == "adb_stop" -> "stopped via adb"
+        reason == "manual_modules_finished" -> "all manual modules finished their set duration"
         reason.startsWith("safety:") -> "safety watchdog ramp-down: ${reason.removePrefix("safety:").trim()}"
         else -> reason
     }
@@ -244,7 +245,8 @@ object ReportWriter {
             .put("cpuAffinity", a.cpuAffinityNote)
             .put("uiOverhead", if (a.reduceEffects) "reduce visual effects enabled during this run" else "liquid-glass blur effects active during this run — enable 'reduce visual effects' in settings for cleaner measurements")
             .put("objectiveDetection", if (a.captureState.startsWith("listening")) "AudioPlaybackCapture active during (parts of) the run; see capture state: ${a.captureState}" else "tap-only detection (capture state: ${a.captureState})")
-            .put("gpuModule", "GPU shader load is only active while heckler's run screen (GL surface) is visible; wakelock part is always active while the module is loaded"))
+            .put("gpuModule", "GPU shader load is only active while heckler's run screen (GL surface) is visible; wakelock part is always active while the module is loaded")
+            .put("cpuTelemetry", "on builds where /proc/stat is blocked for apps, cpuPct is -1 and the per-core values are scaling_cur_freq ratios (cpuSource=freq_estimate); appCpuPct from /proc/self/stat is always heckler's real process cpu usage"))
         return o
     }
 
@@ -382,11 +384,12 @@ object ReportWriter {
         val sb = StringBuilder()
         sb.append("seq,tMs,tSec,")
         sb.append(Stressors.ALL.joinToString(",") { "intensity_${it}_pct" })
-        sb.append(",cpuPct,perCorePct,coreFreqsMhz,memAvailableMb,memTotalMb,swapUsedMb,swapTotalMb,memUsedPct,storageFreeMb,batteryTempC,batteryPct,charging,thermalZoneMaxC,thermalStatus,musicActive,audioRoute,volumeMusic,screenOn,dbfs,audioGap,captureState,gpuGl,ioWriteMb,ioReadMb,netBytes,netErrors,notifPosted\n")
+        sb.append(",cpuPct,cpuSource,appCpuPct,freqLoadPct,perCorePct,coreFreqsMhz,memAvailableMb,memTotalMb,swapUsedMb,swapTotalMb,memUsedPct,storageFreeMb,batteryTempC,batteryPct,charging,thermalZoneMaxC,thermalStatus,musicActive,audioRoute,volumeMusic,screenOn,dbfs,audioGap,captureState,gpuGl,ioWriteMb,ioReadMb,netBytes,netErrors,notifPosted\n")
         for (s in samples) {
             sb.append(s.seq).append(',').append(s.tMs).append(',').append("%.1f".format(Locale.US, s.tMs / 1000.0)).append(',')
             for (id in Stressors.ALL) sb.append("%.1f".format(Locale.US, s.intensities[id] ?: 0f)).append(',')
             sb.append("%.1f".format(Locale.US, s.cpuPct)).append(',')
+            sb.append(csv(s.cpuSource)).append(',').append("%.1f".format(Locale.US, s.appCpuPct)).append(',').append("%.1f".format(Locale.US, s.freqLoadPct)).append(',')
             sb.append(csv(s.perCorePct.joinToString(" ") { "%.0f".format(Locale.US, it) })).append(',')
             sb.append(csv(s.coreFreqsMhz.joinToString(" "))).append(',')
             sb.append(s.memAvailableMb).append(',').append(s.memTotalMb).append(',').append(s.swapUsedMb).append(',').append(s.swapTotalMb).append(',')

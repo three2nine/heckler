@@ -307,8 +307,9 @@ class HecklerService : Service() {
             PixelFormat.TRANSLUCENT
         )
         lp.gravity = Gravity.TOP or Gravity.START
-        lp.x = (dm.widthPixels - size - (1 * dm.density).toInt()).coerceAtLeast(0)
-        lp.y = (dm.heightPixels * 0.56f).toInt()
+        // floating cut-out button sits in the lower-left corner so the target app stays readable/usable
+        lp.x = (6 * dm.density).toInt()
+        lp.y = (dm.heightPixels - size - (118 * dm.density).toInt()).coerceAtLeast(0)
         try {
             wm.addView(view, lp)
             overlayView = view

@@ -91,7 +91,7 @@ class CpuStressModule : StressModule {
 
         override fun run() {
             runCatching { Process.setThreadPriority(priority) }
-            val buf = LongArray(1 shl 21) // 16 MB working set for cache-thrash load
+            val buf = LongArray(1 shl 18) // 2 MB working set per worker (exceeds typical L2) for cache-thrash load
             var x = 0x9E3779B97F4A7C15UL.toLong() xor (index * 0x100000001B3L)
             val sliceNs = 20_000_000L
             while (!quit) {

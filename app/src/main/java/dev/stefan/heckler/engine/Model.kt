@@ -95,9 +95,12 @@ data class TelemetrySample(
     val tMs: Long,          // monotonic ms since run start
     val wallMs: Long,       // System.currentTimeMillis()
     val monoNanos: Long,    // SystemClock.elapsedRealtimeNanos()
-    val cpuPct: Float,      // -1 = unavailable
+    val cpuPct: Float,      // device cpu busy %, -1 = /proc/stat not readable
     val perCorePct: List<Float>,
     val coreFreqsMhz: List<Int>,
+    val appCpuPct: Float,   // heckler's own process cpu usage (from /proc/self/stat)
+    val freqLoadPct: Float, // frequency-ratio approximation of core busy-ness
+    val cpuSource: String,  // "procstat" | "freq_estimate"
     val memAvailableMb: Int,
     val memTotalMb: Int,
     val swapUsedMb: Int,
@@ -136,6 +139,9 @@ data class TelemetrySample(
         o.put("cpuPct", round1(cpuPct))
         o.put("perCorePct", JSONArray(perCorePct.map { round1(it) }))
         o.put("coreFreqsMhz", JSONArray(coreFreqsMhz))
+        o.put("appCpuPct", round1(appCpuPct))
+        o.put("freqLoadPct", round1(freqLoadPct))
+        o.put("cpuSource", cpuSource)
         o.put("memAvailableMb", memAvailableMb)
         o.put("memTotalMb", memTotalMb)
         o.put("swapUsedMb", swapUsedMb)
@@ -178,6 +184,9 @@ data class TelemetrySample(
             cpuPct = o.optDouble("cpuPct", -1.0).toFloat(),
             perCorePct = o.optJSONArray("perCorePct")?.let { a -> (0 until a.length()).map { a.optDouble(it, -1.0).toFloat() } } ?: emptyList(),
             coreFreqsMhz = o.optJSONArray("coreFreqsMhz")?.let { a -> (0 until a.length()).map { a.optInt(it) } } ?: emptyList(),
+            appCpuPct = o.optDouble("appCpuPct", 0.0).toFloat(),
+            freqLoadPct = o.optDouble("freqLoadPct", 0.0).toFloat(),
+            cpuSource = o.optString("cpuSource", "procstat"),
             memAvailableMb = o.optInt("memAvailableMb"),
             memTotalMb = o.optInt("memTotalMb"),
             swapUsedMb = o.optInt("swapUsedMb"),

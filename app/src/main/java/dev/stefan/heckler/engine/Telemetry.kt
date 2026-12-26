@@ -23,6 +23,8 @@ class TelemetryCollector(private val ctx: Context) {
 
     private var prevCpuTotal: LongArray? = null
     private var prevCpuIdle: LongArray? = null
+    private var prevSelfTicks: Long = -1L
+    private var prevSelfAt: Long = 0L
     private val coreCount: Int = Runtime.getRuntime().availableProcessors()
 
     private val thermalTempFiles: List<File> = try {
@@ -60,8 +62,25 @@ class TelemetryCollector(private val ctx: Context) {
         val monoNanos = SystemClock.elapsedRealtimeNanos()
 
         // --- CPU -------------------------------------------------------------------------
-        val (cpuPct, perCorePct) = readCpuUsage()
+        val (rawCpuPct, rawPerCore) = readCpuUsage()
         val freqs = readCoreFreqsMhz()
+        val freqLoad = freqLoadPct(freqs)
+        val freqCore = perCoreFreqLoad(freqs)
+        val cpuSource: String
+        val cpuPct: Float
+        val perCorePct: List<Float>
+        if (rawCpuPct >= 0f && rawPerCore.isNotEmpty()) {
+            cpuSource = "procstat"
+            cpuPct = rawCpuPct
+            perCorePct = rawPerCore
+        } else {
+            // /proc/stat is blocked for apps on newer Android builds: fall back to the readable
+            // scaling_cur_freq ratio as an explicitly labelled approximation.
+            cpuSource = "freq_estimate"
+            cpuPct = -1f
+            perCorePct = freqCore
+        }
+        val appCpuPct = readSelfCpuPct(wall)
 
         // --- memory ----------------------------------------------------------------------
         val mem = readMeminfo()
@@ -146,6 +165,9 @@ class TelemetryCollector(private val ctx: Context) {
             cpuPct = cpuPct,
             perCorePct = perCorePct,
             coreFreqsMhz = freqs,
+            appCpuPct = appCpuPct,
+            freqLoadPct = freqLoad,
+            cpuSource = cpuSource,
             memAvailableMb = memAvail,
             memTotalMb = memTotal,
             swapUsedMb = swapUsed,
@@ -229,6 +251,46 @@ class TelemetryCollector(private val ctx: Context) {
         }
         val perCore = (1 until totals.size).map { pct(it) }
         return Pair(pct(0), perCore)
+    }
+
+    private fun freqLoadPct(freqs: List<Int>): Float {
+        var sum = 0f
+        var n = 0
+        for (i in freqs.indices) {
+            if (i < coreMaxFreqKhz.size && coreMaxFreqKhz[i] > 0 && freqs[i] > 0) {
+                sum += (100f * freqs[i] * 1000L / coreMaxFreqKhz[i]).coerceIn(0f, 100f)
+                n++
+            }
+        }
+        return if (n > 0) sum / n else 0f
+    }
+
+    private fun perCoreFreqLoad(freqs: List<Int>): List<Float> = freqs.mapIndexed { i, f ->
+        if (i < coreMaxFreqKhz.size && coreMaxFreqKhz[i] > 0 && f > 0) (100f * f * 1000L / coreMaxFreqKhz[i]).coerceIn(0f, 100f) else 0f
+    }
+
+    /** heckler's own process cpu usage in % of one core (sum over all process threads) from /proc/self/stat. */
+    private fun readSelfCpuPct(nowMs: Long): Float {
+        return try {
+            val stat = File("/proc/self/stat").readText()
+            val close = stat.lastIndexOf(')')
+            if (close < 0) return 0f
+            val rest = stat.substring(close + 2).trim().split(Regex("\\s+"))
+            if (rest.size < 13) return 0f
+            val ticks = (rest[11].toLongOrNull() ?: 0L) + (rest[12].toLongOrNull() ?: 0L)
+            val prevTicks = prevSelfTicks
+            val prevAt = prevSelfAt
+            prevSelfTicks = ticks
+            prevSelfAt = nowMs
+            if (prevTicks < 0L || prevAt <= 0L) return 0f
+            val dt = nowMs - prevAt
+            if (dt <= 0L) return 0f
+            val dTicks = (ticks - prevTicks).coerceAtLeast(0L)
+            // Android userspace clock ticks are 100 Hz
+            (100f * dTicks / (dt / 1000f) / 100f).coerceIn(0f, 1600f)
+        } catch (_: Exception) {
+            0f
+        }
     }
 
     private fun readCoreFreqsMhz(): List<Int> {
