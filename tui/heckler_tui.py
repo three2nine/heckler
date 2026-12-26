@@ -31,6 +31,10 @@ from dataclasses import dataclass, field
 
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
+# Terminal key auto-repeat arrives as a tight stream of identical characters. We accept the
+# first press and ignore further presses that follow the previous one faster than this gap,
+# until the key has been released long enough for the next press to count as deliberate.
+AUTO_REPEAT_GAP_S = 0.070
 STRESSORS = ["cpu", "memory", "storage"]
 DISPLAY = {"cpu": "CPU", "memory": "memory", "storage": "storage"}
 
@@ -1076,6 +1080,8 @@ class AppState:
         self.frozen_snapshot: DemoState | None = None
         self.stop_armed_at = 0.0
         self.quit_armed_at = 0.0
+        self.last_space_at = 0.0
+        self.suppressed_repeats = 0
         self.history: list[str] = []
         self._hist_pos = 0
         self.view_w = 200
@@ -1095,6 +1101,12 @@ class AppState:
             return False
 
         if ch in (ord(" "),):
+            prev = self.last_space_at
+            self.last_space_at = now
+            if prev > 0.0 and (now - prev) < AUTO_REPEAT_GAP_S:
+                # auto-repeat stream from holding the key: swallow silently
+                self.suppressed_repeats += 1
+                return False
             if self.demo.running:
                 self.demo.tap()
                 self.set_msg("cutout logged (simulated)")

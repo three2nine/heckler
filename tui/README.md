@@ -44,7 +44,7 @@ provisional READOUT line; the control pane lists the next queued steps.
 
 | key | action |
 |---|---|
-| `space` | report a simulated cutout at the current moment |
+| `space` | report a simulated cutout at the current moment (held-key auto-repeat is suppressed by arrival cadence; no timed lockout for deliberate presses) |
 | `u` | undo the last active cutout |
 | `s` `s` | stop the run (second press within 2 s confirms) |
 | `r` | restart the demo after it has finished |
