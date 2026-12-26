@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "1.4.0"
+TUI_VERSION = "1.4.1"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -706,6 +706,16 @@ class SshAdbBackend:
             args += extra_args
         return self._run_adb(args, timeout=8.0).strip()
 
+    def plugin_control(self, cmd: str, plugin_package: str = "dev.stefan.nocturne") -> str:
+        """Ask a heckler-plugin inside an app to prepare for a test (play / background off)."""
+        args = ["shell", "am", "broadcast", "-a", "dev.stefan.heckler.PLUGIN_CONTROL",
+                "-p", plugin_package, "--es", "cmd", cmd]
+        out = self._run_adb(args, timeout=6.0)
+        m = re.search(r'data="(.*)"', out, re.DOTALL)
+        if m:
+            return m.group(1)
+        return out.strip().replace("\n", " ")[:140] or "ok"
+
 
 def find_local_adb(configured: str = "") -> str:
     """Locate a local adb binary (used when heckler-tui runs on the same host as the phone)."""
@@ -768,6 +778,7 @@ DEFAULT_CONFIG = {
     "host": DEFAULT_HOST,         # ssh host for transport=ssh
     "serial": "",                 # optional adb -s serial
     "adb_path": "",               # optional explicit adb binary for transport=local
+    "plugin_package": "dev.stefan.nocturne",  # app package that hosts heckler-plugin (control broadcasts)
     "auto": dict(DEFAULT_AUTO),   # auto session profile used by the TUI start_auto key
 }
 
@@ -784,7 +795,7 @@ def load_config(path: str | None = None) -> dict:
         with open(os.path.expanduser(p), "r", encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
-            for k in ("transport", "host", "serial", "adb_path"):
+            for k in ("transport", "host", "serial", "adb_path", "plugin_package"):
                 if k in data and data[k] is not None:
                     cfg[k] = data[k]
             auto = data.get("auto")
@@ -1731,6 +1742,8 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
         key("p", "probe view" + (" [on]" if probe_view else " [off]"), "accent" if probe_view else "default")
     key("f", "freeze view" + (" [frozen]" if frozen else ""))
     key("t", "key repeat test")
+    if demo.is_live:
+        key("b", "prepare player (plugin: play + bg off)", "accent")
     key("n", "add note (command)")
     key(":", "command line")
     out.append([])
@@ -2086,6 +2099,7 @@ HELP_SECTIONS = [
         ("`", "delete the last event — cutout tap or audio stop record (use repeatedly to walk back)"),
         ("a", "live mode only: preflight check, then start an auto session on the agent"),
         ("m", "live mode only: preflight check, then start a manual session on the agent"),
+        ("b", "live mode only: ask plugin to prepare the player (play + background scans/song detection off)"),
         ("p", "live mode only: toggle PROBE view (plugin telemetry / preflight status)"),
         ("preflight / check", "command line: run the plugin preflight check without starting"),
         ("s  s", "stop the run (second press within 2 s confirms)"),
@@ -2488,6 +2502,24 @@ class AppState:
         threading.Thread(target=work, name="heckler-tui-cmd", daemon=True).start()
         return "sent"
 
+    def _plugin_cmd(self, cmd: str) -> str:
+        """Ask the plugin app to prepare for a test (async; result arrives via pop_results)."""
+        if not self.live or self.backend is None:
+            return "not connected"
+        backend = self.backend
+        pkg = getattr(backend, "plugin_package", "dev.stefan.nocturne")
+
+        def work() -> None:
+            try:
+                res = backend.plugin_control(cmd, pkg)
+            except Exception as e:
+                res = f"error: {e}"
+                self.demo.connection_error = str(e)
+            self._push_result(f"plugin {cmd}", res)
+
+        threading.Thread(target=work, name="heckler-tui-plugin-cmd", daemon=True).start()
+        return "sent"
+
     def _agent_start(self, cmd: str) -> str:
         if not self.live or self.backend is None:
             return "not connected"
@@ -2600,7 +2632,11 @@ class AppState:
                     err = self._preflight_error(self._estimate_auto_seconds())
                     if err:
                         self.demo.add_log("WARN", "host", f"start_auto blocked by preflight: {err}")
-                        self.set_msg(f"start blocked: {err} — fix or use :start_auto force")
+                        if ("not playing" in err or "background" in err) and "no heckler-plugin" not in err:
+                            self._plugin_cmd("prepare")
+                            self.set_msg(f"start blocked: {err} — sent plugin prepare; retry a in ~2 s")
+                        else:
+                            self.set_msg(f"start blocked: {err} — fix or use :start_auto force")
                     else:
                         r = self._agent_start("start_auto")
                         self.set_msg(f"preflight OK · start_auto → {r}")
@@ -2614,12 +2650,25 @@ class AppState:
                     err = self._preflight_error(None)
                     if err:
                         self.demo.add_log("WARN", "host", f"start_manual blocked by preflight: {err}")
-                        self.set_msg(f"start blocked: {err} — fix or use :start_manual force")
+                        if ("not playing" in err or "background" in err) and "no heckler-plugin" not in err:
+                            self._plugin_cmd("prepare")
+                            self.set_msg(f"start blocked: {err} — sent plugin prepare; retry m in ~2 s")
+                        else:
+                            self.set_msg(f"start blocked: {err} — fix or use :start_manual force")
                     else:
                         r = self._agent_start("start_manual")
                         self.set_msg(f"preflight OK · start_manual → {r}")
             else:
                 self.set_msg("start_manual is only available in live mode")
+        elif ch == ord("b"):
+            if self.live:
+                if self.demo.running:
+                    self.set_msg("run is active — plugin prepare skipped")
+                else:
+                    r = self._plugin_cmd("prepare")
+                    self.set_msg(f"plugin prepare (play + background off) → {r}")
+            else:
+                self.set_msg("plugin prepare is only available in live mode")
         elif ch == ord("p"):
             if self.live:
                 self.probe_view = not self.probe_view
@@ -2822,6 +2871,13 @@ class AppState:
                 err = self._preflight_error(self._estimate_auto_seconds())
                 self.set_msg(("preflight OK" if not err else f"preflight FAIL: {err}"))
                 return
+            if cmd in ("prepare", "plugin"):
+                pcmd = "prepare"
+                if cmd == "plugin":
+                    a = arg.strip().lower()
+                    pcmd = a if a in ("prepare", "play", "background_off") else "prepare"
+                self.set_msg(f"plugin {pcmd} → {self._plugin_cmd(pcmd)}")
+                return
             if cmd in ("pause", "resume", "restart"):
                 self.set_msg(f"{cmd} is demo-only")
                 return
@@ -2934,6 +2990,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if live_mode:
             backend = make_backend(transport, host, serial, adb_path)
+            backend.plugin_package = str(cfg.get("plugin_package") or "dev.stefan.nocturne")
             run_curses(DemoState(), start_key_test=args.key_test, backend=backend,
                        auto_args=auto_args, auto_profile=cfg.get("auto") or {})
         else:

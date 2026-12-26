@@ -47,7 +47,8 @@ Configuration lives in `~/.config/heckler/config.json` (override path with
   "transport": "auto",
   "host": "stefan@10.0.1.9",
   "serial": "",
-  "adb_path": ""
+  "adb_path": "",
+  "plugin_package": "dev.stefan.nocturne"
 }
 ```
 
@@ -91,11 +92,19 @@ heckler-tui (pi5) --ssh--> stefan@10.0.1.9 --adb--> Samsung phone --> heckler-ag
   round trip short and never blocks the UI
 - actions: space = `tap --es source tui`, `,` = `audio_stop`, `.` =
   `audio_continue`, `u` = `undo`, `` ` `` = `delete_last`, `s s` = `stop`,
-  `p` = toggle PROBE view, `a` = preflight check then start auto via
-  `AdbStartActivity`, `m` = preflight check then start manual
+  `p` = toggle PROBE view, `b` = plugin prepare (play + background scans off),
+  `a` = preflight check then start auto via `AdbStartActivity`, `m` = preflight
+  check then start manual; a failed `a`/`m` on fixable preflight reasons sends
+  plugin `prepare` automatically
 - commands: `:tap`, `:undo`, `:delete_last`, `:stop`, `:audio_stop`,
   `:audio_continue`, `:start_auto [force]`, `:start_manual [force]`,
-  `:preflight`, `:note <text>`, `:freeze`, `:follow`, `:clear`
+  `:preflight`, `:prepare`, `:plugin play|background_off|prepare`,
+  `:note <text>`, `:freeze`, `:follow`, `:clear`
+- plugin control: `b` / `:prepare` broadcasts `dev.stefan.heckler.PLUGIN_CONTROL`
+  `cmd=prepare` to the plugin app (`plugin_package` in config): it starts
+  playback and turns off scanWhilePlaying, scanOthers, scanWhenIdle and song
+  detection (persisted in the app's settings); `play` and `background_off` are
+  available separately via `:plugin …`
 - live mode never shows invented values; the Probe row and PROBE view (`p`)
   show the latest heckler-plugin packets received through the agent
   (source, seq, age, metrics curves, labels, events, preflight status)
