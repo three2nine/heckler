@@ -128,11 +128,11 @@ window only — the gaps/readout window stays pinned at the bottom-left.
   connected) instead of one-row block sparklines. Braille is standard Unicode,
   so it renders in JetBrains Mono NF and any other monospace font; Nerd Font is
   only used for the icons, not for the curves.
-- **Kanagawa Wave** palette mapped to 256-colour curses pairs (sumiInk3
-  background, fujiWhite text, crystalBlue accent, springGreen good, carpYellow
-  warn, waveRed bad, crystalPurple memory, surimiOrange keys). Falls back to
-  8-colour approximations on limited terminals; plain-text snapshot has no
-  colour.
+- **Kanagawa Dragon** palette mapped to 256-colour curses pairs (dragonBlack1
+  background, dragonWhite text, dragonBlue/Teal accent, dragonGreen good,
+  dragonYellow warn, dragonRed bad, dragonPurple memory, dragonOrange keys).
+  Falls back to 8-colour approximations on limited terminals; plain-text
+  snapshot has no colour.
 
 ## Demo keys
 

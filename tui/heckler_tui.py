@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "1.2.1"
+TUI_VERSION = "1.2.2"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -1702,12 +1702,13 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
 # ---------------------------------------------------------------------------
 
 class CursesAttr:
-    """Kanagawa Wave palette mapped onto 256-colour (or 8-colour) curses pairs.
+    """Kanagawa Dragon palette mapped onto 256-colour (or 8-colour) curses pairs.
 
-    Wave hex -> xterm-256 approximations:
-      sumiInk3 #1F1F28 = 235, fujiWhite #DCD7BA = 187, fujiGray #727169 = 242,
-      crystalBlue #7E9CD8 = 110, springGreen #98BB6C = 107, carpYellow #E6C384 = 186,
-      waveRed #C34043 = 167, crystalPurple #957FB8 = 140, surimiOrange #FFA066 = 215.
+    Dragon hex -> xterm-256 approximations:
+      dragonBlack1 #12120F = 233, dragonBlack3 #282727 = 235, dragonWhite #C5C9C5 = 251,
+      dragonGray #625E5A/#737C73 = 242, dragonRed #C4746E = 167, dragonOrange #CC8A5F = 173,
+      dragonYellow #C4B28A = 187, dragonGreen #87A987 = 108, dragonBlue/Teal #8BA4B0/#8EA4A2 = 109,
+      dragonPurple #A292A3 = 139.
     """
 
     def __init__(self) -> None:
@@ -1734,18 +1735,18 @@ class CursesAttr:
             if curses.COLORS >= 256:
                 self.colors = 256
                 pairs = {
-                    "default": (187, 235),  # fujiWhite on sumiInk3
-                    "title": (110, 235),    # crystalBlue
-                    "accent": (110, 235),
-                    "good": (107, 235),     # springGreen
-                    "warn": (186, 235),     # carpYellow
-                    "bad": (167, 235),      # waveRed
-                    "magenta": (140, 235),  # crystalPurple
-                    "line": (240, 235),     # soft border
-                    "dim": (242, 235),      # fujiGray
-                    "bar": (187, 237),      # fujiWhite on waveBlue panel
-                    "key": (215, 235),      # surimiOrange keys
-                    "orange": (215, 235),
+                    "default": (251, 233),  # dragonWhite on dragonBlack1
+                    "title": (109, 233),    # dragonBlue/Teal
+                    "accent": (109, 233),
+                    "good": (108, 233),     # dragonGreen
+                    "warn": (187, 233),     # dragonYellow
+                    "bad": (167, 233),      # dragonRed
+                    "magenta": (139, 233),  # dragonPurple
+                    "line": (240, 233),     # soft border
+                    "dim": (242, 233),      # dragonGray
+                    "bar": (251, 235),      # dragonWhite on dragonBlack3 panel
+                    "key": (173, 233),      # dragonOrange keys
+                    "orange": (173, 233),
                 }
                 flags = {"title": bold, "bad": bold, "bar": bold, "key": bold}
                 for idx, (style, (fg, bg)) in enumerate(pairs.items(), start=1):
