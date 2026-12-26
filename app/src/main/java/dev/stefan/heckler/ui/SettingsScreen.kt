@@ -162,8 +162,14 @@ fun SettingsScreen(
             SliderRow("screening dwell", "${settings.auto.dwellSec} s", settings.auto.dwellSec.toFloat(), 10f..25f, steps = 14) { v ->
                 SettingsStore.update { it.copy(auto = it.auto.copy(dwellSec = v.roundToInt())) }
             }
+            SliderRow("staircase hold", "${settings.auto.stairHoldSec} s", settings.auto.stairHoldSec.toFloat(), 10f..30f, steps = 19) { v ->
+                SettingsStore.update { it.copy(auto = it.auto.copy(stairHoldSec = v.roundToInt())) }
+            }
+            SliderRow("soak at max level", if (settings.auto.soakSec == 0) "off" else "${settings.auto.soakSec} s", settings.auto.soakSec.toFloat(), 0f..120f, steps = 11) { v ->
+                SettingsStore.update { it.copy(auto = it.auto.copy(soakSec = v.roundToInt())) }
+            }
             Text(
-                "screening step = ramp + dwell = ${cleanNumber(settings.auto.rampSec + settings.auto.dwellSec)} s · staircase levels ${settings.auto.stairLevels.joinToString(" / ") { cleanNumber(it) }}% · staircase step 4 s ramp + 15 s hold · recovery 2 s ramp + 7–8 s hold · control check 2 s ramp + 12 s hold · combo 5 s ramp + 20 s hold",
+                "screening step = ramp + dwell = ${cleanNumber(settings.auto.rampSec + settings.auto.dwellSec)} s · staircase levels ${settings.auto.stairLevels.joinToString(" / ") { cleanNumber(it) }}% · staircase step 4 s ramp + ${settings.auto.stairHoldSec} s hold · after a clean pass at the top level: sustained ${settings.auto.soakSec} s soak at max · recovery 2 s ramp + 7–8 s hold · control check 2 s ramp + 12 s hold · combo 5 s ramp + 20 s hold (max-level fallback combos run for the soak duration) · if fewer than two stressors have a confirmed threshold, combinations run at the highest tested level instead",
                 color = Hk.InkFaint, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 4.dp)
             )
             Spacer(Modifier.height(8.dp))

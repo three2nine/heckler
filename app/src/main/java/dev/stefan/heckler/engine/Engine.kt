@@ -857,7 +857,7 @@ object Engine {
         return when (cur.kind) {
             StepKind.BASELINE -> "no stress applied · telemetry and safety watchdogs running"
             StepKind.SHAM -> "no stress applied (control step)"
-            StepKind.STAIR, StepKind.SCREEN -> cur.stressor?.let { id ->
+            StepKind.STAIR, StepKind.SCREEN, StepKind.SOAK -> cur.stressor?.let { id ->
                 modules[id]?.detail(intensities[id] ?: 0f) ?: ""
             } ?: ""
             StepKind.RECOVERY -> {

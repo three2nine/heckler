@@ -70,6 +70,8 @@ data class AutoConfig(
     val baselineSec: Int = 20,
     val rampSec: Float = 5f,
     val dwellSec: Int = 20,
+    val stairHoldSec: Int = 20,
+    val soakSec: Int = 60,
     val budgetMin: Int = 15,
     val screeningLevel: Float = 50f,
     val stairLevels: List<Float> = listOf(30f, 50f, 70f, 85f, 100f),
@@ -335,7 +337,8 @@ data class ComboResult(
     val label: String,
     val tStartMs: Long,
     val tEndMs: Long,
-    val events: Int
+    val events: Int,
+    val maxFallback: Boolean = false
 )
 
 // ---------------------------------------------------------------------------

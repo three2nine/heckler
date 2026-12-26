@@ -116,7 +116,7 @@ fun HomeScreen(
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                "budget ${auto.budgetMin} min · baseline ${auto.baselineSec} s · screening ${cleanNumber(auto.screeningLevel)}% · confirm ${auto.confirmHits} hits · control steps ${if (auto.shamEnabled) "on" else "off"}",
+                "budget ${auto.budgetMin} min · baseline ${auto.baselineSec} s · screening ${cleanNumber(auto.screeningLevel)}% · confirm ${auto.confirmHits} hits · soak ${auto.soakSec} s at max · control steps ${if (auto.shamEnabled) "on" else "off"}",
                 color = Hk.InkDim, fontSize = 12.5.sp, lineHeight = 17.sp
             )
             Spacer(Modifier.height(8.dp))

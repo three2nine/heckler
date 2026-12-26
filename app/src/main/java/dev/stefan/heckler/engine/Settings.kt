@@ -113,6 +113,8 @@ object SettingsStore {
                 .put("baselineSec", s.auto.baselineSec)
                 .put("rampSec", s.auto.rampSec.toDouble())
                 .put("dwellSec", s.auto.dwellSec)
+                .put("stairHoldSec", s.auto.stairHoldSec)
+                .put("soakSec", s.auto.soakSec)
                 .put("budgetMin", s.auto.budgetMin)
                 .put("screeningLevel", s.auto.screeningLevel.toDouble())
                 .put("stairLevels", JSONArray(s.auto.stairLevels))
@@ -181,6 +183,8 @@ object SettingsStore {
             baselineSec = (ao?.optInt("baselineSec", da.baselineSec) ?: da.baselineSec).coerceIn(10, 60),
             rampSec = (ao?.optDouble("rampSec", da.rampSec.toDouble()) ?: da.rampSec.toDouble()).toFloat().coerceIn(1f, 15f),
             dwellSec = (ao?.optInt("dwellSec", da.dwellSec) ?: da.dwellSec).coerceIn(10, 60),
+            stairHoldSec = (ao?.optInt("stairHoldSec", da.stairHoldSec) ?: da.stairHoldSec).coerceIn(5, 60),
+            soakSec = (ao?.optInt("soakSec", da.soakSec) ?: da.soakSec).coerceIn(0, 300),
             budgetMin = (ao?.optInt("budgetMin", da.budgetMin) ?: da.budgetMin).coerceIn(2, 60),
             screeningLevel = (ao?.optDouble("screeningLevel", da.screeningLevel.toDouble()) ?: da.screeningLevel.toDouble()).toFloat().coerceIn(10f, 90f),
             stairLevels = levels,

@@ -3,7 +3,7 @@ package dev.stefan.heckler.engine
 import kotlin.math.abs
 import kotlin.random.Random
 
-enum class StepKind { BASELINE, SCREEN, STAIR, RECOVERY, SHAM, COMBO, RAMP_DOWN }
+enum class StepKind { BASELINE, SCREEN, STAIR, SOAK, RECOVERY, SHAM, COMBO, RAMP_DOWN }
 
 data class AutoStep(
     val kind: StepKind,
@@ -19,7 +19,8 @@ data class AutoStep(
     val comboLevels: List<Float> = emptyList(),
     val comboLabel: String = "",
     val isSham: Boolean = false,
-    val comboIndex: Int = 0
+    val comboIndex: Int = 0,
+    val comboMaxFallback: Boolean = false
 )
 
 class StairState(
@@ -41,13 +42,16 @@ class StairState(
     var shamTaps: Int = 0
     var screenTaps: Int = 0
     var maxTested: Float? = null
+    var needsSoak: Boolean = false
+    var soakDone: Boolean = false
     val log = ArrayList<TrialLog>()
 }
 
 class ComboPlan(
     val stressors: List<String>,
     val levels: List<Float>,
-    val index: Int
+    val index: Int,
+    val maxFallback: Boolean = false
 ) {
     val isTriple: Boolean get() = stressors.size >= 3
     val label: String get() = (if (isTriple) "triple: " else "combo: ") + stressors.joinToString(" + ")
@@ -170,9 +174,26 @@ class AutoController(val cfg: AutoConfig) {
             level = lvl,
             targets = mapOf(st.id to lvl),
             rampSec = 4f,
-            holdSec = 15f,
+            holdSec = cfg.stairHoldSec.toFloat().coerceAtLeast(5f),
             trialNo = trialNo,
             title = "${Stressors.display(st.id)} staircase at ${cleanNumber(lvl)}% — trial $trialNo of 3"
+        )
+    }
+
+    /** Sustained hold at the top level after a clean pass there, so heat and load can really build up. */
+    private fun soakStep(st: StairState): AutoStep {
+        val lvl = levels.last()
+        st.maxTested = maxOf(st.maxTested ?: 0f, lvl)
+        return AutoStep(
+            kind = StepKind.SOAK,
+            stressor = st.id,
+            levelIdx = levels.lastIndex,
+            level = lvl,
+            targets = mapOf(st.id to lvl),
+            rampSec = 2f,
+            holdSec = cfg.soakSec.toFloat().coerceAtLeast(5f),
+            trialNo = st.trials[levels.lastIndex] + 1,
+            title = "${Stressors.display(st.id)} soak at ${cleanNumber(lvl)}% — sustained max load for ${cfg.soakSec} s"
         )
     }
 
@@ -210,17 +231,22 @@ class AutoController(val cfg: AutoConfig) {
 
     private fun comboStep(plan: ComboPlan): AutoStep {
         comboCounter++
+        val hold = if (plan.maxFallback && cfg.soakSec > 0) cfg.soakSec.toFloat().coerceAtLeast(10f) else 20f
+        val prefix = if (plan.isTriple) "triple " else "combo "
+        val lv = plan.stressors.indices.joinToString(" + ") { "${Stressors.display(plan.stressors[it])} ${cleanNumber(plan.levels[it])}%" }
+        val title = prefix + lv + if (plan.maxFallback) " — sustained" else ""
         return AutoStep(
             kind = StepKind.COMBO,
             targets = plan.stressors.indices.associate { plan.stressors[it] to plan.levels[it] },
             rampSec = 5f,
-            holdSec = 20f,
+            holdSec = hold,
             trialNo = comboCounter,
-            title = plan.title,
+            title = title,
             combo = plan.stressors,
             comboLevels = plan.levels,
             comboLabel = plan.label,
-            comboIndex = plan.index
+            comboIndex = plan.index,
+            comboMaxFallback = plan.maxFallback
         )
     }
 
@@ -301,6 +327,8 @@ class AutoController(val cfg: AutoConfig) {
         val shamTaps: Int,
         val screenTaps: Int,
         val maxTested: Float?,
+        val needsSoak: Boolean,
+        val soakDone: Boolean,
         val logSize: Int
     )
 
@@ -356,7 +384,7 @@ class AutoController(val cfg: AutoConfig) {
                 idx = s.idx, trials = s.trials.copyOf(), hits = s.hits.copyOf(), confirmedIdx = s.confirmedIdx,
                 borderlineIdx = s.borderlineIdx, reversals = s.reversals, lastDir = s.lastDir, done = s.done,
                 screenDone = s.screenDone, trialCounter = s.trialCounter, shamDone = s.shamDone, shamTaps = s.shamTaps,
-                screenTaps = s.screenTaps, maxTested = s.maxTested, logSize = s.log.size
+                screenTaps = s.screenTaps, maxTested = s.maxTested, needsSoak = s.needsSoak, soakDone = s.soakDone, logSize = s.log.size
             )
         }
     )
@@ -394,6 +422,8 @@ class AutoController(val cfg: AutoConfig) {
             s.shamTaps = ss.shamTaps
             s.screenTaps = ss.screenTaps
             s.maxTested = ss.maxTested
+            s.needsSoak = ss.needsSoak
+            s.soakDone = ss.soakDone
             while (s.log.size > ss.logSize) s.log.removeAt(s.log.size - 1)
         }
         finished = snap.finished
@@ -533,6 +563,7 @@ class AutoController(val cfg: AutoConfig) {
                     st.shamDone = true
                     return shamStep(st)
                 }
+                if (st.needsSoak && !st.soakDone) return soakStep(st)
                 return stairStep(st)
             }
             if (cfg.shamEnabled && !st.shamDone) {
@@ -596,7 +627,12 @@ class AutoController(val cfg: AutoConfig) {
                 } else {
                     if (hits == 0) {
                         if (i >= levels.lastIndex) {
-                            st.done = true
+                            if (cfg.soakSec > 0 && !st.soakDone) {
+                                // clean pass at the top level: follow up with a sustained soak at max
+                                st.needsSoak = true
+                            } else {
+                                st.done = true
+                            }
                         } else {
                             if (st.lastDir == -1) st.reversals++
                             st.lastDir = 1
@@ -609,6 +645,51 @@ class AutoController(val cfg: AutoConfig) {
                             st.done = true
                         }
                         // else: stay at this level for the third trial
+                    }
+                }
+            }
+            StepKind.SOAK -> {
+                val st = states[cur.stressor] ?: return
+                val i = levels.lastIndex
+                val lvl = levels[i]
+                st.trials[i]++
+                if (tapped) st.hits[i]++
+                st.trialCounter++
+                st.soakDone = true
+                st.needsSoak = false
+                st.maxTested = maxOf(st.maxTested ?: 0f, lvl)
+                st.log.add(TrialLog(lvl, st.trials[i], "soak", tapped))
+                val hits = st.hits[i]
+                val trials = st.trials[i]
+                if (tapped) {
+                    if (st.lastDir == 1) st.reversals++
+                    st.lastDir = -1
+                }
+                if (hits >= cfg.confirmHits) {
+                    if (st.confirmedIdx == null || i < st.confirmedIdx!!) st.confirmedIdx = i
+                    st.done = true
+                    if (tapped) {
+                        lastAttribution = "${Stressors.display(st.id)} ${cleanNumber(lvl)}% — cutout during the sustained soak $hits/$trials, reproducible → threshold candidate"
+                    }
+                    queue.addLast(recoveryStep(st, i - 1, "recovery hold after confirmation", 8f))
+                } else if (tapped) {
+                    if (trials < 3) {
+                        lastAttribution = "${Stressors.display(st.id)} ${cleanNumber(lvl)}% — cutout during the sustained soak $hits/$trials, repeating level to check reproducibility"
+                        queue.addLast(recoveryStep(st, i - 1, "recovery hold after cutout", 7f))
+                        queue.addLast(stairStep(st, i, trials + 1))
+                    } else {
+                        if (st.borderlineIdx == null) st.borderlineIdx = i
+                        st.done = true
+                        lastAttribution = "${Stressors.display(st.id)} ${cleanNumber(lvl)}% — cutout $hits/$trials, borderline (not reproducible)"
+                        queue.addLast(recoveryStep(st, i - 1, "recovery hold after cutout", 7f))
+                    }
+                } else {
+                    // soak completed without a cutout
+                    if (hits == 0) {
+                        st.done = true
+                    } else if (trials >= 3) {
+                        if (st.borderlineIdx == null) st.borderlineIdx = i
+                        st.done = true
                     }
                 }
             }
@@ -631,7 +712,8 @@ class AutoController(val cfg: AutoConfig) {
                         label = cur.comboLabel,
                         tStartMs = currentStart - startMs,
                         tEndMs = now - startMs,
-                        events = hitCount
+                        events = hitCount,
+                        maxFallback = cur.comboMaxFallback
                     )
                 )
                 if (tapped) {
@@ -646,37 +728,52 @@ class AutoController(val cfg: AutoConfig) {
         }
     }
 
+    private var comboFallback = false
+
     private fun prepareCombos() {
-        val eligible = states.values
+        val confirmed = states.values
             .filter { it.confirmedIdx != null }
             .sortedWith(compareBy({ levels[it.confirmedIdx!!] }, { it.id }))
-        comboEligible = eligible.map { it.id }
+        val fallback = confirmed.size < 2
+        val pool: List<Pair<String, Float>> = if (!fallback) {
+            confirmed.map { it.id to levels[it.confirmedIdx!!] }
+        } else {
+            // no (or only one) reproducible single-stressor threshold: combine the tested stressors
+            // at their highest tested level (the maximum safe level) with a sustained hold, so a
+            // cutout that only appears under combined load is still found.
+            states.values
+                .filter { it.maxTested != null && it.maxTested!! > 0f }
+                .sortedWith(compareBy({ it.maxTested!! }, { it.id }))
+                .map { it.id to (it.maxTested ?: levels.last()) }
+        }
+        comboFallback = fallback
+        comboEligible = pool.map { it.first }
         comboQueue.clear()
         triplesAdded.clear()
         comboCounter = 0
-        if (eligible.isEmpty()) {
-            combosSkippedReason = "no stressor reached a reproducible threshold — nothing to combine"
+        if (pool.isEmpty()) {
+            combosSkippedReason = "no stressor finished a staircase — nothing to combine"
             return
         }
-        if (eligible.size < 2) {
-            combosSkippedReason = "only one stressor reached a reproducible threshold (${Stressors.display(eligible[0].id)}) — no pair to combine"
+        if (pool.size < 2) {
+            combosSkippedReason = "only one stressor was tested (${Stressors.display(pool[0].first)}) — no pair to combine"
             return
         }
         combosSkippedReason = ""
-        var i = 0
         var index = 0
-        while (i + 1 < eligible.size) {
-            val a = eligible[i]
-            val b = eligible[i + 1]
+        // adjacent pairs of the sorted pool = nearest neighbours by level (or by id at equal levels)
+        for (i in 0 until pool.size - 1) {
+            val a = pool[i]
+            val b = pool[i + 1]
             index++
             comboQueue.addLast(
                 ComboPlan(
-                    stressors = listOf(a.id, b.id),
-                    levels = listOf(levels[a.confirmedIdx!!], levels[b.confirmedIdx!!]),
-                    index = index
+                    stressors = listOf(a.first, b.first),
+                    levels = listOf(a.second, b.second),
+                    index = index,
+                    maxFallback = fallback
                 )
             )
-            i += 2
         }
     }
 
@@ -695,14 +792,15 @@ class AutoController(val cfg: AutoConfig) {
             ComboPlan(
                 stressors = ids,
                 levels = ids.map { levelOf(it) },
-                index = 100 + offset
+                index = 100 + offset,
+                maxFallback = comboFallback
             )
         )
     }
 
     private fun levelOf(id: String): Float {
         val st = states[id] ?: return 0f
-        return st.confirmedIdx?.let { levels[it] } ?: 0f
+        return st.confirmedIdx?.let { levels[it] } ?: st.maxTested ?: 0f
     }
 
     // ---------------------------------------------------------------------------------------
@@ -761,6 +859,7 @@ class AutoController(val cfg: AutoConfig) {
             val st = states[active] ?: return null
             if (!st.done) {
                 if (cfg.shamEnabled && !st.shamDone && st.trialCounter >= st.shamAt) return "control check"
+                if (st.needsSoak && !st.soakDone) return "${Stressors.display(active)} soak at ${cleanNumber(levels.last())}% for ${cfg.soakSec} s"
                 return "${Stressors.display(active)} staircase at ${cleanNumber(levels[st.idx])}%"
             }
             if (cfg.shamEnabled && !st.shamDone) return "control check"
@@ -770,6 +869,7 @@ class AutoController(val cfg: AutoConfig) {
             val st = states[id] ?: continue
             if (!st.done) {
                 if (cfg.shamEnabled && !st.shamDone && st.trialCounter >= st.shamAt) return "control check"
+                if (st.needsSoak && !st.soakDone) return "${Stressors.display(id)} soak at ${cleanNumber(levels.last())}% for ${cfg.soakSec} s"
                 return "${Stressors.display(id)} staircase at ${cleanNumber(levels[st.idx])}%"
             }
         }
@@ -782,10 +882,11 @@ class AutoController(val cfg: AutoConfig) {
         val bordIdx = st.borderlineIdx
         val conf = confIdx?.let { levels[it] }
         val bord = bordIdx?.let { levels[it] }
+        val soakNote = if (st.soakDone && cfg.soakSec > 0) " incl. ${cfg.soakSec} s soak at max" else ""
         val outcome = when {
             confIdx != null -> "reproducible at ${cleanNumber(levels[confIdx])}% (${st.hits[confIdx]}/${st.trials[confIdx]} cutouts)"
             bordIdx != null -> "borderline at ${cleanNumber(levels[bordIdx])}% (${st.hits[bordIdx]}/${st.trials[bordIdx]} cutouts, not reproducible)"
-            st.maxTested != null -> "not reproduced up to ${cleanNumber(st.maxTested!!)}%"
+            st.maxTested != null -> "not reproduced up to ${cleanNumber(st.maxTested!!)}%$soakNote"
             st.screenTaps > 0 -> "cutout during screening; staircase not concluded"
             else -> "not tested"
         }
@@ -821,6 +922,7 @@ class AutoController(val cfg: AutoConfig) {
                     .put("tStartMs", c.tStartMs)
                     .put("tEndMs", c.tEndMs)
                     .put("events", c.events)
+                    .put("maxFallback", c.maxFallback)
             )
         }
         return arr
@@ -884,10 +986,15 @@ class AutoController(val cfg: AutoConfig) {
                 headline = "not reproduced"
                 val maxLv = th.mapNotNull { it.maxLevelTested }.maxOrNull()
                 val tested = th.filter { it.tested }.joinToString(", ") { Stressors.display(it.stressor) }
+                val extras = ArrayList<String>()
+                if (cfg.soakSec > 0 && th.any { it.shamDone || it.tested }) extras.add("${cfg.soakSec} s soak at max level")
+                if (combos.isNotEmpty()) {
+                    extras.add(if (combos.any { it.maxFallback }) "sustained fallback combinations (${combos.size})" else "combinations (${combos.size})")
+                }
                 text = if (th.none { it.tested }) {
                     "No cutouts were reported and no staircase was completed."
                 } else {
-                    "No cutouts were reported at any tested level${maxLv?.let { " (up to ${cleanNumber(it)}%)" } ?: ""} for: $tested. The issue was not reproduced at the maximum safe levels tested."
+                    "No cutouts were reported for: $tested at any tested level${maxLv?.let { " (up to ${cleanNumber(it)}%)" } ?: ""}${if (extras.isNotEmpty()) ", including " + extras.joinToString(" and ") else ""}. The issue was not reproduced at the maximum safe levels tested."
                 }
             }
         }

@@ -78,6 +78,8 @@ object AdbStarter {
             baselineSec = (num(intent, "baseline")?.toInt() ?: baseCfg.baselineSec).coerceIn(10, 60),
             rampSec = (num(intent, "ramp") ?: baseCfg.rampSec).coerceIn(1f, 15f),
             dwellSec = (num(intent, "dwell")?.toInt() ?: baseCfg.dwellSec).coerceIn(10, 60),
+            stairHoldSec = (num(intent, "stair_hold")?.toInt() ?: baseCfg.stairHoldSec).coerceIn(5, 60),
+            soakSec = (num(intent, "soak")?.toInt() ?: baseCfg.soakSec).coerceIn(0, 300),
             budgetMin = (num(intent, "budget_min")?.toInt() ?: baseCfg.budgetMin).coerceIn(2, 60),
             screeningLevel = (num(intent, "screening") ?: baseCfg.screeningLevel).coerceIn(10f, 90f),
             stairLevels = baseCfg.stairLevels,

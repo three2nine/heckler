@@ -479,12 +479,19 @@ private fun MetricsCard(ui: UiState) {
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            val temp = t.batteryTempC?.let { "%.1f°C".format(it) } ?: "n/a"
+            // the SoC thermal zone reacts within seconds to stress; battery temperature only creeps up over minutes
+            val zone = t.thermalZoneMaxC
+            val batt = t.batteryTempC
+            val tempValue = when {
+                zone != null -> "%.1f°C".format(zone)
+                batt != null -> "%.1f°C".format(batt)
+                else -> "n/a"
+            }
             MetricTile(
-                "thermal / battery", temp,
-                "battery ${t.batteryPct}%${if (t.batteryCharging) " charging" else ""} · zone ${t.thermalZoneMaxC?.let { "%.1f°C".format(it) } ?: "n/a"} · status ${thermalLabel(t.thermalStatus)}",
+                if (zone != null) "device temp (soc zone)" else "battery temp", tempValue,
+                "battery ${batt?.let { "%.1f°C".format(it) } ?: "n/a"} (${t.batteryPct}%${if (t.batteryCharging) " charging" else ""}) · thermal ${thermalLabel(t.thermalStatus)}",
                 Modifier.weight(1f),
-                if (t.thermalStatus >= 2) Hk.Warn else Hk.Ink
+                if (t.thermalStatus >= 2 || (zone != null && zone >= 80f)) Hk.Warn else Hk.Ink
             )
             MetricTile(
                 "storage", "${t.storageFreeMb} MB",

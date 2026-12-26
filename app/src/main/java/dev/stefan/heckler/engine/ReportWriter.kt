@@ -144,6 +144,8 @@ object ReportWriter {
                     .put("baselineSec", ac.baselineSec)
                     .put("rampSec", round1(ac.rampSec))
                     .put("dwellSec", ac.dwellSec)
+                    .put("stairHoldSec", ac.stairHoldSec)
+                    .put("soakSec", ac.soakSec)
                     .put("budgetMin", ac.budgetMin)
                     .put("screeningLevel", round1(ac.screeningLevel))
                     .put("stairLevels", JSONArray(ac.stairLevels.map { round1(it) }))
@@ -282,7 +284,7 @@ object ReportWriter {
         val auto = cfg.optJSONObject("auto")
         if (auto != null) {
             sb.append("protocol\n")
-            sb.append("seed ${auto.optLong("seed")} · stressors ${jsonArrText(auto.optJSONArray("enabledStressors"))} · baseline ${auto.optInt("baselineSec")} s · screening ${cleanNumber(auto.optDouble("screeningLevel").toFloat())}% (${cleanNumber(auto.optDouble("rampSec").toFloat())} s ramp + ${auto.optInt("dwellSec")} s dwell) · staircase levels ${jsonArrText(auto.optJSONArray("stairLevels"))}% · confirmation ${auto.optInt("confirmHits")} hits · sham control ${if (auto.optBoolean("shamEnabled")) "on" else "off"} · budget ${auto.optInt("budgetMin")} min\n\n")
+            sb.append("seed ${auto.optLong("seed")} · stressors ${jsonArrText(auto.optJSONArray("enabledStressors"))} · baseline ${auto.optInt("baselineSec")} s · screening ${cleanNumber(auto.optDouble("screeningLevel").toFloat())}% (${cleanNumber(auto.optDouble("rampSec").toFloat())} s ramp + ${auto.optInt("dwellSec")} s dwell) · staircase levels ${jsonArrText(auto.optJSONArray("stairLevels"))}% (4 s ramp + ${auto.optInt("stairHoldSec", 20)} s hold) · soak at max ${auto.optInt("soakSec", 60)} s · confirmation ${auto.optInt("confirmHits")} hits · sham control ${if (auto.optBoolean("shamEnabled")) "on" else "off"} · budget ${auto.optInt("budgetMin")} min\n\n")
         } else if (cfg.optJSONObject("manual") != null) {
             sb.append("configuration (manual)\n")
             val m = cfg.optJSONObject("manual")!!
@@ -473,7 +475,7 @@ object ReportWriter {
         val auto = cfg.optJSONObject("auto")
         if (auto != null) {
             w.bullet("seed ${auto.optLong("seed")} · stressors ${jsonArrText(auto.optJSONArray("enabledStressors"))} · baseline ${auto.optInt("baselineSec")} s · budget ${auto.optInt("budgetMin")} min")
-            w.bullet("screening ${cleanNumber(auto.optDouble("screeningLevel").toFloat())}% (${cleanNumber(auto.optDouble("rampSec").toFloat())} s ramp + ${auto.optInt("dwellSec")} s dwell) · staircase levels ${jsonArrText(auto.optJSONArray("stairLevels"))}% · confirmation ${auto.optInt("confirmHits")} hits · sham ${if (auto.optBoolean("shamEnabled")) "on" else "off"}")
+            w.bullet("screening ${cleanNumber(auto.optDouble("screeningLevel").toFloat())}% (${cleanNumber(auto.optDouble("rampSec").toFloat())} s ramp + ${auto.optInt("dwellSec")} s dwell) · staircase levels ${jsonArrText(auto.optJSONArray("stairLevels"))}% (4 s ramp + ${auto.optInt("stairHoldSec", 20)} s hold) · soak at max ${auto.optInt("soakSec", 60)} s · confirmation ${auto.optInt("confirmHits")} hits · sham ${if (auto.optBoolean("shamEnabled")) "on" else "off"}")
             w.bullet("cpu: workers ${a.autoOptions.cpuWorkers} (0 = all), cluster ${a.autoOptions.cpuCluster}, load ${a.autoOptions.cpuLoad} · memory floor ${a.autoOptions.memoryFloorMb} MB · storage payload ${a.autoOptions.storageSizeMb} MB")
         } else {
             val m = cfg.optJSONObject("manual")
@@ -515,7 +517,7 @@ object ReportWriter {
                 val names = c.optJSONArray("stressors") ?: JSONArray()
                 val lv = c.optJSONArray("levels") ?: JSONArray()
                 val label = (0 until names.length()).joinToString(" + ") { "${Stressors.display(names.optString(it))} ${cleanNumber(lv.optDouble(it).toFloat())}%" }
-                w.bullet("$label → ${if (c.optBoolean("cutOut")) "cutout (attributed to the combination)" else "no cutout"}")
+                w.bullet("$label → ${if (c.optBoolean("cutOut")) "cutout (attributed to the combination)" else "no cutout"}${if (c.optBoolean("maxFallback", false)) " (max-level fallback combo)" else ""}")
             }
         }
 
