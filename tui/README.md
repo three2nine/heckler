@@ -211,7 +211,10 @@ Wide layout at 220x70 (>= 190x60):
       good for a test, **amber** = user decision / caveat, **red** = blocks a
       reasonable test
     - LINK & RADIOS: phone connected, Wi-Fi ON/OFF, mobile data ON/OFF
-    - APPS: audio app (plugin app or plugin-less app + package), agent app
+    - APPS: audio app (plugin app or plugin-less app + package), background
+      activity reported by the plugin (green `off · quiet`; amber `ON · …`
+      listing active flags such as scan/song/wave/ana/meta/search/cache;
+      amber `n/a · no plugin` in plugin-less mode), agent app
     - PLAYBACK: player playing, track remaining vs auto-test requirement
       (`Xs / Ys`; plugin-less: yellow `n/a · no plugin`)
     - OPTIONS: mode C (churn) off / ON / ARMED or red for screen off, locked,
@@ -226,8 +229,8 @@ Wide layout at 220x70 (>= 190x60):
   AudioTrack/uid fallback. If it is not the configured plugin app (or plugin
   data is stale), PLUGIN shows a `no plugin` notice and preflight switches to
   generic checks: phone/agent connected, `audioMusicActive=true`, media volume
-  > 0, safety OK; plugin-only checks (playReady, background scans, track
-  remaining) are skipped and `b`/plugin prepare is skipped. Objective gap
+  > 0, safety OK; plugin-only checks (playReady, background scans/song
+  detection, track remaining) are skipped and `b`/plugin prepare is skipped. Objective gap
   capture is auto-enabled at test start and is the only automatic dropout
   detection in that mode.
 - bottom 220x25: left **EVENTS** (full height) for cutouts and audio stops;

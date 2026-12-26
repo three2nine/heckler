@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.2.1"
+TUI_VERSION = "2.2.2"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -301,6 +301,7 @@ class DemoState:
         self.probe_primary = "plugin:nocturne"
         self.probe_age = 0.99
         self.probe_metrics = {"playReady": 1, "remainingMs": 985000.0, "crossfadeMs": 20000.0}
+        self.probe_labels = {"title": "Defect_ 4_ - 1 Hour Soundfield", "artist": ""}
         self.auto_need_s = 669.0
         self.churn_wanted = True
         self.churn_worker_active = True
@@ -2648,6 +2649,37 @@ def build_dashboard_lines(demo: DemoState, inner_w: int, include_now_playing: bo
         audio_ok = True if not live else fresh
         item(I_MUSIC, "audio app", f"running · {app_name}" if audio_ok else ("stale · " + app_name if p_src else "not running"),
              "plugin" if audio_ok else ("warn" if p_src else "dim"), "good" if audio_ok else "bad")
+    # plugin-reported background activity (waveform analysis, song detection, scans ...)
+    if pluginless or mode == "none":
+        item(I_COGS, "background", "n/a · no plugin", "dim", "warn")
+    elif live and not fresh:
+        item(I_COGS, "background", "no data", "dim", "warn")
+    else:
+        pm = getattr(demo, "probe_metrics", {}) or {}
+
+        def iv(key: str) -> int:
+            try:
+                return int(float(pm.get(key, 0) or 0))
+            except Exception:
+                return 0
+
+        tags = []
+        if iv("scanWhilePlaying") or iv("scanOthers") or iv("scanWhenIdle"):
+            tags.append("scan")
+        if iv("songJumpEnabled"):
+            tags.append("song")
+        for key, label in (("waveformDecoding", "wave"), ("analysisRunning", "ana"),
+                           ("metaActive", "meta"), ("searchIndexing", "search"),
+                           ("cacheFillRunning", "cache")):
+            if iv(key):
+                tags.append(label)
+        if not tags and iv("bgBusy") > 0:
+            tags.append(f"bg{iv('bgBusy')}")
+        if tags:
+            status = "ON · " + "+".join(tags[:3]) + ("+" if len(tags) > 3 else "")
+            item(I_COGS, "background", status, "warn", "warn")
+        else:
+            item(I_COGS, "background", "off · quiet", "plugin", "good")
     agent_ok = bool(getattr(demo, "agent_running", not live))
     item(I_AGENT, "agent app", "running" if agent_ok else "NOT running", "agent" if agent_ok else "bad",
          "good" if agent_ok else "bad")
@@ -4078,7 +4110,7 @@ class AppState:
         if int(m.get("playReady", 0) or 0) != 1:
             return (f"{src}: player not playing/ready "
                     f"(state={m.get('state')} playing={m.get('playing')} whenReady={m.get('playWhenReady')})")
-        if int(m.get("preflightBackground", 0) or 0) != 1:
+        if int(m.get("preflightBackground", 0) or 0) != 1 or int(m.get("scanWhenIdle", 0) or 0) != 0:
             reasons = []
             if int(m.get("bgBusy", 0) or 0) != 0:
                 reasons.append(
@@ -4088,8 +4120,12 @@ class AppState:
                 reasons.append("scanWhilePlaying ON")
             if int(m.get("scanOthers", 0) or 0):
                 reasons.append("scanOthers ON")
+            if int(m.get("scanWhenIdle", 0) or 0):
+                reasons.append("scanWhenIdle ON")
             if int(m.get("songJumpEnabled", 0) or 0):
                 reasons.append("song detection/jump ON")
+            if not reasons:
+                reasons.append("background work/settings active")
             return f"{src}: background not quiet/disabled: " + "; ".join(reasons)
         if test_duration_s is not None:
             try:
