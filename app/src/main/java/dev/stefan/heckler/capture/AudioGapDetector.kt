@@ -18,8 +18,8 @@ import kotlin.math.sqrt
  * MediaProjection + AudioPlaybackCapture (API 29+, user consent + RECORD_AUDIO) and detects
  * silence gaps in the captured stream on the same monotonic clock as heckler's events.
  *
- * Heuristic: a gap starts after >= 160 ms of quiet (< -50 dBFS) following detected audio and ends
- * when sound returns; gaps of >= 150 ms are reported. This is a tap-free helper and never
+ * Heuristic: a gap starts after >= 60 ms of quiet (< -45 dBFS) following detected audio and ends
+ * when sound returns; gaps of >= 40 ms are reported. This is a tap-free helper and never
  * replaces the listener's tap. When capture is unavailable or silent it reports that state and
  * heckler simply stays in tap-only detection.
  */
@@ -51,9 +51,9 @@ class AudioGapDetector(
 
     companion object {
         private const val SAMPLE_RATE = 48000
-        private const val QUIET_DBFS = -50f
-        private const val GAP_START_MS = 160L
-        private const val MIN_GAP_REPORT_MS = 150L
+        private const val QUIET_DBFS = -45f
+        private const val GAP_START_MS = 60L
+        private const val MIN_GAP_REPORT_MS = 40L
         private const val MAX_GAP_MS = 8000L
     }
 

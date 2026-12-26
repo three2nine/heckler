@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.2.5"
+TUI_VERSION = "2.3.0"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -2929,7 +2929,7 @@ def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         if not demo.capture_ok:
             out.append([Seg("  none — capture OFF (tap-only; press o or start a test)", "warn")])
         elif demo.is_live and not demo.running:
-            out.append([Seg("  none — listening · gaps recorded during active runs", "dim")])
+            out.append([Seg("  none — listening · objective gaps recorded live", "dim")])
         else:
             out.append([Seg("  none detected", "dim")])
     else:

@@ -162,6 +162,7 @@ object Engine {
     private var captureStateText = "tap-only (objective detection off)"
     private var captureListening = false
     private var gapActive = false
+    private var monitorStartMono = 0L
     @Volatile private var currentDbfs: Float? = null
 
     private var clipboardAtWall = 0L
@@ -186,6 +187,7 @@ object Engine {
     fun init(ctx: Context) {
         if (::appCtx.isInitialized) return
         appCtx = ctx.applicationContext
+        monitorStartMono = SystemClock.elapsedRealtime()
         SettingsStore.init(appCtx)
         modules = createStressModules()
         for (id in Stressors.ALL) {
@@ -666,6 +668,7 @@ object Engine {
         writeEventsFile()
         val effectiveReason = reason.ifEmpty { pendingStopReason.ifEmpty { "stopped" } }
         running = false
+        monitorStartMono = now
         finished = true
         stopping = false
         finishReason = effectiveReason
@@ -1452,6 +1455,12 @@ object Engine {
                     return false
                 }
                 gapActive = false
+                if (!running) {
+                    // monitor mode: gaps are recorded live in gaps[] until a test run starts
+                    monitorStartMono = now
+                    gaps.clear()
+                    gapSeq = 0
+                }
                 val det = AudioGapDetector(appCtx, projection, object : AudioGapDetector.Listener {
                     override fun onState(state: String) {
                         val t = SystemClock.elapsedRealtime()
@@ -1483,10 +1492,29 @@ object Engine {
                         val t = SystemClock.elapsedRealtime()
                         synchronized(lock) {
                             gapActive = false
-                            if (!running) return
+                            if (!running) {
+                                // monitor mode without an active run: record and expose via objectiveGaps
+                                val mStart = if (monitorStartMono != 0L) monitorStartMono else t
+                                val startRel = (startMonoMs - mStart).coerceAtLeast(0L)
+                                val endRel = (endMonoMs - mStart).coerceAtLeast(startRel)
+                                val rec = GapRecord(
+                                    id = ++gapSeq,
+                                    tStartMs = startRel,
+                                    tEndMs = endRel,
+                                    durationMs = durationMs,
+                                    minDbfs = minDbfs,
+                                    phaseText = "monitor mode",
+                                    intensities = emptyMap(),
+                                    wallMs = System.currentTimeMillis()
+                                )
+                                gaps.add(rec)
+                                while (gaps.size > 200) gaps.removeAt(0)
+                                Log.i(TAG, "objective gap (monitor) #${rec.id} at ${startRel}ms lasting ${durationMs}ms (min ${"%.1f".format(minDbfs)} dBFS)")
+                                return@synchronized
+                            }
                             val startMs = (startMonoMs - runStartMono).coerceAtLeast(0L)
                             val endMs = (endMonoMs - runStartMono).coerceAtLeast(startMs)
-                            if (endMs <= 0L) return
+                            if (endMs <= 0L) return@synchronized
                             val rec = GapRecord(
                                 id = ++gapSeq,
                                 tStartMs = startMs,

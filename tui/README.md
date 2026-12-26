@@ -201,9 +201,11 @@ Wide layout at 220x70 (>= 190x60):
   DASHBOARD width is computed from its longest rendered line every frame, so
   it adapts automatically to text changes and leaves maximum room for the
   curves):
-  - **AGENT**: capture banner at the top (pink ON / dark-pink OFF / red
-    GAP ACTIVE), CPU, memory, SoC zone, app audio, storage I/O curves, then
-    **OBJECTIVE GAPS** (count + last gaps), thresholds and combinations
+  - **AGENT**: capture banner below the curves (plain capture-coloured ON,
+    OFF warning, red GAP ACTIVE suffix), CPU, memory, SoC zone, app audio,
+    storage I/O curves, then **OBJECTIVE GAPS** (count + last gaps; recorded
+    live in monitor mode with phase `monitor mode` as well as during runs),
+    thresholds and combinations
   - **PLUGIN**: source/seq/age, state/title, two-line preflight (playing/bg +
     rem/xfade/repeat/queue), narrower metric curves, other metrics and events
   - **DASHBOARD** (vertical, Nerd Font icons, updated every snapshot):
