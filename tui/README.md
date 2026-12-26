@@ -207,14 +207,29 @@ Wide layout at 220x70 (>= 190x60):
   - **PLUGIN**: source/seq/age, state/title, two-line preflight (playing/bg +
     rem/xfade/repeat/queue), narrower metric curves, other metrics and events
   - **DASHBOARD** (vertical, Nerd Font icons, updated every snapshot):
+    - each entry starts with a filled circle showing Go status: **green** =
+      good for a test, **amber** = user decision / caveat, **red** = blocks a
+      reasonable test
     - LINK & RADIOS: phone connected, Wi-Fi ON/OFF, mobile data ON/OFF
-    - APPS: audio app running/stale, agent app running
+    - APPS: audio app (plugin app or plugin-less app + package), agent app
     - PLAYBACK: player playing, track remaining vs auto-test requirement
-      (`Xs / Ys`, same math as preflight; checked continuously)
-    - OPTIONS: mode C (churn) off / ON / ARMED or warning for screen off,
-      locked, no targets — active during monitor `c` and churn tests; option O
-      (objective gap capture) off / not ready / ready/on
+      (`Xs / Ys`; plugin-less: yellow `n/a · no plugin`)
+    - OPTIONS: mode C (churn) off / ON / ARMED or red for screen off, locked,
+      no targets — active during monitor `c` and churn tests; option O
+      (objective gap capture) off (amber) / not ready (red) / ready/on (green)
     - SAFETY: ok / limit hit
+    - NOW PLAYING (bottom): song title/artist and remaining time from the
+      plugin; for plugin-less players best-effort title from the Android media
+      session, remaining time shown as unknown (no plugin)
+- **plugin-less mode**: a background poller detects the actually playing app
+  via `dumpsys media_session` (playing session) with a `dumpsys audio`
+  AudioTrack/uid fallback. If it is not the configured plugin app (or plugin
+  data is stale), PLUGIN shows a `no plugin` notice and preflight switches to
+  generic checks: phone/agent connected, `audioMusicActive=true`, media volume
+  > 0, safety OK; plugin-only checks (playReady, background scans, track
+  remaining) are skipped and `b`/plugin prepare is skipped. Objective gap
+  capture is auto-enabled at test start and is the only automatic dropout
+  detection in that mode.
 - bottom 220x25: left **EVENTS** (full height) for cutouts and audio stops;
   right **CONTROL** (two sub-columns) for keys, command, up-next, history,
   status (capture state, reproducible/in-progress readout)

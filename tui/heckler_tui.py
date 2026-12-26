@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.1.1"
+TUI_VERSION = "2.2.1"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -120,6 +120,14 @@ def pad_segments(segs: list[Seg], width: int, fill_style: str = "default") -> li
 def fmt_time(sec: float) -> str:
     sec = max(0, int(sec))
     return f"{sec // 60:02d}:{sec % 60:02d}"
+
+
+def fmt_track_time(sec: float) -> str:
+    sec = max(0, int(sec))
+    h = sec // 3600
+    m = (sec % 3600) // 60
+    s = sec % 60
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
 def fmt_time_dec(sec: float) -> str:
@@ -298,6 +306,15 @@ class DemoState:
         self.churn_worker_active = True
         self.churn_has_targets = True
         self.capture_option = True
+        self.audio_music_active = True
+        self.audio_volume_music = 9
+        self.audio_route = "speaker"
+        self.active_audio_pkg = "dev.stefan.nocturne"
+        self.active_audio_playing = True
+        self.active_audio_source = "media_session"
+        self.active_audio_title = "Defect_ 4_ - 1 Hour Soundfield"
+        self.active_audio_artist = ""
+        self.audio_mode = "plugin"
         self.device = "Galaxy A05s (sim) · Android 14 · 8c · 3.6 GB"
         self.agent = "heckler-agent 1.2.1-draft (mock adb)"
         self.run_id = "20261226-1830-demo"
@@ -789,6 +806,84 @@ class SshAdbBackend:
         except Exception as e:
             return f"error: {e}"
 
+    def _uid_package(self, uid: str) -> str:
+        cache = getattr(self, "_uid_pkg_cache", None)
+        if cache is None:
+            cache = {}
+            self._uid_pkg_cache = cache
+        if uid in cache:
+            return cache[uid]
+        pkg = ""
+        try:
+            out = self.shell(["cmd", "package", "list", "packages", "--uid", uid], timeout=4.0)
+            for line in out.splitlines():
+                t = line.strip()
+                if t.startswith("package:"):
+                    pkg = t.split("package:", 1)[1].split()[0].strip()
+                    break
+        except Exception:
+            pass
+        cache[uid] = pkg
+        return pkg
+
+    def active_audio_app(self) -> dict:
+        """Detect which app is currently playing media + best-effort title/artist."""
+        try:
+            out = self.shell(["dumpsys", "media_session"], timeout=5.0)
+        except Exception:
+            out = ""
+        sessions = []
+        cur = None
+        for line in out.splitlines():
+            t = line.strip()
+            if t.startswith("package="):
+                if cur is not None:
+                    sessions.append(cur)
+                cur = {"package": t.split("=", 1)[1].strip(), "active": False,
+                       "playing": False, "title": "", "subtitle": ""}
+            elif cur is not None:
+                if t.startswith("active="):
+                    cur["active"] = t.split("=", 1)[1].strip().lower() == "true"
+                elif "state=PlaybackState" in t and "state=PLAYING" in t and cur["active"]:
+                    cur["playing"] = True
+                elif t.startswith("metadata:") and cur["active"]:
+                    m = re.search(r"description=(.*)$", t)
+                    if m:
+                        desc = m.group(1).strip()
+                        parts = desc.rsplit(", ", 2)
+                        if len(parts) == 3:
+                            title = "" if parts[0].strip().lower() == "null" else parts[0].strip()
+                            sub = "" if parts[1].strip().lower() == "null" else parts[1].strip()
+                            if title:
+                                cur["title"] = title
+                                cur["subtitle"] = sub
+                        elif desc and desc.lower() != "null":
+                            cur["title"] = desc
+        if cur is not None:
+            sessions.append(cur)
+        playing = [x for x in sessions if x["active"] and x["playing"] and x["package"]]
+        if playing:
+            pick = next((x for x in playing if x.get("title")), playing[0])
+            return {"package": pick["package"], "playing": True, "source": "media_session",
+                    "title": pick.get("title", ""), "subtitle": pick.get("subtitle", "")}
+        # fallback: started AudioTrack with media/game/unknown usage -> resolve uid to package
+        try:
+            out2 = self._run_adb(["shell", "dumpsys audio | grep -E 'AudioPlaybackConfiguration.*state:started'"], timeout=5.0)
+        except Exception:
+            out2 = ""
+        for line in out2.splitlines():
+            if "state:started" not in line:
+                continue
+            if not any(u in line for u in ("usage=USAGE_MEDIA", "usage=USAGE_GAME", "usage=USAGE_UNKNOWN")):
+                continue
+            m = re.search(r"u/pid:(\d+)/(\d+)", line)
+            if not m:
+                continue
+            pkg = self._uid_package(m.group(1))
+            if pkg:
+                return {"package": pkg, "playing": True, "source": "audio", "title": "", "subtitle": ""}
+        return {"package": "", "playing": False, "source": "", "title": "", "subtitle": ""}
+
     def phone_connected(self) -> bool:
         try:
             out = self._run_adb(["get-state"], timeout=3.0)
@@ -1274,6 +1369,38 @@ class LivePoller:
                 self.version += 1
 
 
+class AudioAppPoller:
+    """Background poller for the currently playing audio app (dumpsys media_session/audio)."""
+
+    def __init__(self, backend, interval: float = 1.5) -> None:
+        self.backend = backend
+        self.interval = interval
+        self.stop_event = threading.Event()
+        self.lock = threading.Lock()
+        self.latest = {"package": "", "playing": False, "source": "", "title": "", "subtitle": ""}
+        self.thread = threading.Thread(target=self._loop, name="heckler-tui-audioapp", daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+
+    def status(self) -> dict:
+        with self.lock:
+            return dict(self.latest)
+
+    def _loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                info = self.backend.active_audio_app()
+            except Exception:
+                info = {"package": "", "playing": False, "source": "error", "title": "", "subtitle": ""}
+            with self.lock:
+                self.latest = info
+            self.stop_event.wait(self.interval)
+
+
 class LiveState(DemoState):
     """Read-only TUI view model populated from heckler-agent snapshots."""
 
@@ -1362,6 +1489,15 @@ class LiveState(DemoState):
         self.churn_worker_active = False
         self.churn_has_targets = False
         self.capture_option = False
+        self.audio_music_active = False
+        self.audio_volume_music = -1
+        self.audio_route = ""
+        self.active_audio_pkg = ""
+        self.active_audio_playing = False
+        self.active_audio_source = ""
+        self.active_audio_title = ""
+        self.active_audio_artist = ""
+        self.audio_mode = "none"
 
     def _reset_run(self) -> None:
         self.events = []
@@ -1495,6 +1631,9 @@ class LiveState(DemoState):
                 self.keyguard_locked = bool(tel.get("keyguardLocked", False))
                 self.wifi_active = bool(tel.get("wifiActive", False))
                 self.mobile_active = bool(tel.get("mobileDataActive", False))
+                self.audio_music_active = bool(tel.get("audioMusicActive", self.audio_music_active))
+                self.audio_volume_music = self._inum(tel.get("volumeMusic"), self.audio_volume_music)
+                self.audio_route = str(tel.get("audioRoute") or self.audio_route)
                 self.cpu_hist.append(self.cpu_now)
                 self.mem_hist.append(float(self.mem_now))
                 self.zone_hist.append(self.zone_now)
@@ -2425,7 +2564,7 @@ def pane_wide_middle_widths(width: int, demo: DemoState | None = None) -> tuple[
     so it is always as narrow as possible and automatically adapts when its text changes.
     """
     if demo is not None:
-        lines = build_dashboard_lines(demo, max(60, width))
+        lines = build_dashboard_lines(demo, max(60, width), include_now_playing=False)
         content_w = max((sum(len(s.text) for s in line) for line in lines), default=30)
         dash_w = max(28, content_w + 3)
         dash_w = min(dash_w, max(28, width - 60))
@@ -2455,7 +2594,7 @@ def pane_wide_sizes(width: int, height: int) -> tuple[int, int, int, int, int, i
     return top_h, middle_h, bottom_h, left_w, right_w, events_h, gaps_h
 
 
-def build_dashboard_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
+def build_dashboard_lines(demo: DemoState, inner_w: int, include_now_playing: bool = True) -> list[list[Seg]]:
     """Vertical readiness dashboard in its own middle-row container."""
     out: list[list[Seg]] = []
     live = bool(getattr(demo, "is_live", False))
@@ -2467,16 +2606,21 @@ def build_dashboard_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         out.append([Seg(f" {text}", "dim")])
 
     def item(icon: str, label: str, status: str, style: str, light: str) -> None:
-        # light = 'good' (green Go), 'warn' (yellow user decision), 'bad' (red blocks test)
+        # light = 'good' (green Go), 'warn' (amber user decision), 'bad' (red blocks test)
         circle = f" {I_CIRCLE} "
         label_seg = f"{icon} {label:<13}"
         avail = max(4, w - len(circle) - len(label_seg) - 1)
         lstyle = "default" if style in ("dim", "warn", "bad") else style
+        light_style = "amber" if light == "warn" else light
+        st_style = "amber" if style == "warn" else style
         out.append([
-            Seg(circle, light),
+            Seg(circle, light_style),
             Seg(label_seg, lstyle),
-            Seg(status[:avail], style),
+            Seg(status[:avail], st_style),
         ])
+
+    mode = str(getattr(demo, "audio_mode", "plugin") or "plugin")
+    pluginless = mode == "pluginless"
 
     section("LINK & RADIOS")
     phone = bool(getattr(demo, "phone_connected", not live))
@@ -2494,18 +2638,31 @@ def build_dashboard_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     p_age = getattr(demo, "probe_age", None)
     fresh = bool(p_src) and p_age is not None and 0.0 <= float(p_age) <= 3.0
     app_name = p_src.split(":", 1)[-1] if p_src else "no source"
-    audio_ok = True if not live else fresh
-    item(I_MUSIC, "audio app", f"running · {app_name}" if audio_ok else ("stale · " + app_name if p_src else "not running"),
-         "plugin" if audio_ok else ("warn" if p_src else "dim"), "good" if audio_ok else "bad")
+    if pluginless:
+        pkg = str(getattr(demo, "active_audio_pkg", "") or "")
+        short = pkg.split(".")[-1] if pkg else "unknown"
+        running = bool(getattr(demo, "active_audio_playing", False)) or bool(getattr(demo, "audio_music_active", False))
+        item(I_MUSIC, "audio app", f"no plugin · {short}", "warn" if running else "dim",
+             "good" if running else "bad")
+    else:
+        audio_ok = True if not live else fresh
+        item(I_MUSIC, "audio app", f"running · {app_name}" if audio_ok else ("stale · " + app_name if p_src else "not running"),
+             "plugin" if audio_ok else ("warn" if p_src else "dim"), "good" if audio_ok else "bad")
     agent_ok = bool(getattr(demo, "agent_running", not live))
     item(I_AGENT, "agent app", "running" if agent_ok else "NOT running", "agent" if agent_ok else "bad",
          "good" if agent_ok else "bad")
 
     section("PLAYBACK")
     m = getattr(demo, "probe_metrics", {}) or {}
-    play_ok = (fresh or not live) and int(m.get("playReady", 0) or 0) == 1
-    item(I_PLAY, "player", "playing" if play_ok else ("not playing" if (fresh or not live) else "no data"),
-         "plugin" if play_ok else ("warn" if (fresh or not live) else "dim"), "good" if play_ok else "bad")
+    if pluginless:
+        play_ok = (bool(getattr(demo, "active_audio_playing", False))
+                   or (not getattr(demo, "active_audio_pkg", "") and bool(getattr(demo, "audio_music_active", False))))                   and bool(getattr(demo, "audio_music_active", False))
+        item(I_PLAY, "player", "playing" if play_ok else "not playing",
+             "plugin" if play_ok else "warn", "good" if play_ok else "bad")
+    else:
+        play_ok = (fresh or not live) and int(m.get("playReady", 0) or 0) == 1
+        item(I_PLAY, "player", "playing" if play_ok else ("not playing" if (fresh or not live) else "no data"),
+             "plugin" if play_ok else ("warn" if (fresh or not live) else "dim"), "good" if play_ok else "bad")
     try:
         est = float(getattr(demo, "auto_need_s", 669.0) or 669.0)
     except Exception:
@@ -2519,7 +2676,9 @@ def build_dashboard_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         remaining = float(m.get("remainingMs", 0) or 0) / 1000.0
     except Exception:
         remaining = 0.0
-    if live and not fresh:
+    if pluginless:
+        item(I_CLOCK, "track rem", "n/a · no plugin", "dim", "warn")
+    elif live and not fresh:
         item(I_CLOCK, "track rem", "no data", "dim", "bad")
     else:
         track_ok = remaining >= needed and remaining > 0
@@ -2556,6 +2715,44 @@ def build_dashboard_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     section("SAFETY")
     item(I_OK if demo.safety_ok else I_WARN, "safety", "ok" if demo.safety_ok else "LIMIT HIT",
          "good" if demo.safety_ok else "bad", "good" if demo.safety_ok else "bad")
+
+    if include_now_playing:
+        section("NOW PLAYING")
+        wrap_w = max(8, inner_w - 4)
+        if pluginless:
+            title = str(getattr(demo, "active_audio_title", "") or "")
+            artist = str(getattr(demo, "active_audio_artist", "") or "")
+            rem_line = "rem unknown (no plugin)"
+            rem_style = "amber"
+        else:
+            labels = getattr(demo, "probe_labels", {}) or {}
+            pm = getattr(demo, "probe_metrics", {}) or {}
+            title = str(labels.get("title") or "")
+            artist = str(labels.get("artist") or "")
+            if not title:
+                trk = str(labels.get("track") or "")
+                if trk:
+                    title = os.path.splitext(os.path.basename(trk))[0]
+            if live and not fresh:
+                rem_line = "rem — (no plugin data)"
+                rem_style = "dim"
+            else:
+                try:
+                    rem_s = float(pm.get("remainingMs", 0) or 0) / 1000.0
+                except Exception:
+                    rem_s = 0.0
+                rem_line = f"rem {fmt_track_time(rem_s)} ({rem_s:.0f}s)"
+                rem_style = "plugin"
+        if title:
+            tlines = textwrap.wrap(title, width=wrap_w) or [title]
+            for i, ln in enumerate(tlines[:2]):
+                prefix = f" {I_MUSIC} " if i == 0 else "   "
+                out.append([Seg((prefix + ln)[:inner_w], "plugin")])
+        else:
+            out.append([Seg(f" {I_MUSIC} unknown track", "dim")])
+        if artist:
+            out.append([Seg(f"   {artist}"[:inner_w], "dim")])
+        out.append([Seg(f" {I_CLOCK} {rem_line}"[:inner_w], rem_style)])
     return out
 
 
@@ -2616,7 +2813,11 @@ def build_header_wide(demo: DemoState, width: int, frozen: bool) -> list[list[Se
         probes = getattr(demo, "probes_raw", None) or {}
         p_src = getattr(demo, "probe_primary", "")
         p_age = getattr(demo, "probe_age", None)
-        if p_src and p_age is not None:
+        if getattr(demo, "audio_mode", "") == "pluginless":
+            _pkg = str(getattr(demo, "active_audio_pkg", "") or "")
+            _short = _pkg.split(".")[-1] if _pkg else "unknown"
+            v3 += [Seg(f"{I_HEART} no plugin · {_short} · generic preflight", "warn")]
+        elif p_src and p_age is not None:
             info = probes.get(p_src) or {}
             last = info.get("last") or {}
             m = (last.get("metrics") if isinstance(last, dict) else None) or {}
@@ -2862,6 +3063,31 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
     return out
 
 
+def build_pluginless_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
+    pkg = str(getattr(demo, "active_audio_pkg", "") or "")
+    short = pkg.split(".")[-1] if pkg else "unknown app"
+    src = str(getattr(demo, "active_audio_source", "") or "")
+    return [
+        [Seg(" active audio app has no heckler-plugin", "amber")],
+        [],
+        [Seg(f" {I_PLAY} {short}", "plugin")],
+        [Seg(f" package: {pkg or '—'}", "dim")],
+        [Seg(f" detected: {src or 'audio output'}", "dim")],
+        [],
+        [Seg(" generic preflight (plugin-less)", "plugin")],
+        [Seg("  phone + agent connected", "dim")],
+        [Seg("  audioMusicActive = true", "dim")],
+        [Seg("  media volume > 0", "dim")],
+        [Seg("  safety watchdog OK", "dim")],
+        [],
+        [Seg(" skipped: plugin playReady,", "dim")],
+        [Seg(" background scans, track remaining", "dim")],
+        [],
+        [Seg(" objective gap capture is the only", "capture")],
+        [Seg(" automatic dropout detection here", "capture")],
+    ]
+
+
 def compose_wide_frame(demo: DemoState, width: int, height: int, *,
                        focus: str = "status", log_follow: bool = True, log_scroll: int = 0,
                        center_scroll: int = 0, events_follow: bool = True, events_scroll: int = 0,
@@ -2893,8 +3119,12 @@ def compose_wide_frame(demo: DemoState, width: int, height: int, *,
     agent_lines = build_agent_wide_lines(demo, agent_w - 2)
     agent_box = make_box(f" {I_CHIP} AGENT — telemetry · gaps", agent_lines, agent_w, middle_h,
                          focused=(focus == "analysis"))
-    plugin_lines = build_probe_lines(demo, plugin_w - 2)
-    plugin_badge = "live" if getattr(demo, "probe_primary", "") else "no source"
+    if getattr(demo, "audio_mode", "") == "pluginless":
+        plugin_lines = build_pluginless_lines(demo, plugin_w - 2)
+        plugin_badge = "no plugin"
+    else:
+        plugin_lines = build_probe_lines(demo, plugin_w - 2)
+        plugin_badge = "live" if getattr(demo, "probe_primary", "") else "no source"
     plugin_box = make_box(f" {I_HEART} PLUGIN — telemetry", plugin_lines, plugin_w, middle_h,
                           focused=False, badge=plugin_badge)
     dash_lines = build_dashboard_lines(demo, dash_w - 2)
@@ -3056,7 +3286,7 @@ class CursesAttr:
             "magenta": bold, "line": dim, "dim": dim, "default": 0, "bar": rev | bold,
             "key": bold | rev, "orange": bold,
             "agent": bold, "plugin": bold, "events": bold, "control": bold,
-            "status": bold, "focus": bold, "capture": bold, "banner_on": rev | bold,
+            "status": bold, "focus": bold, "capture": bold, "amber": bold, "banner_on": rev | bold,
             "banner_off": rev | bold, "banner_gap": rev | bold,
         }
         self.default_attr = self.map["default"]
@@ -3091,14 +3321,15 @@ class CursesAttr:
                     "status": (251, 233),   # white bold — event stream
                     "focus": (251, 233),    # focused border
                     "capture": (175, 233),     # dragonPink — objective gap capture
+                    "amber": (214, 233),       # bright amber — distinguishable from green
                     "banner_on": (233, 175),   # dark on dragonPink
                     "banner_off": (175, 235),  # dragonPink on dark panel
                     "banner_gap": (233, 167),  # dark on red — gap active alarm
                 }
                 flags = {"title": bold, "bad": bold, "bar": bold, "key": bold,
                          "agent": bold, "plugin": bold, "events": bold, "control": bold,
-                         "status": bold, "focus": bold, "capture": bold, "banner_on": bold,
-                         "banner_off": bold, "banner_gap": bold}
+                         "status": bold, "focus": bold, "capture": bold, "amber": bold,
+                         "banner_on": bold, "banner_off": bold, "banner_gap": bold}
                 for idx, (style, (fg, bg)) in enumerate(pairs.items(), start=1):
                     curses.init_pair(idx, fg, bg)
                     self.map[style] = curses.color_pair(idx) | flags.get(style, 0)
@@ -3124,14 +3355,15 @@ class CursesAttr:
                     "status": (curses.COLOR_WHITE, -1),
                     "focus": (curses.COLOR_WHITE, -1),
                     "capture": (curses.COLOR_MAGENTA, -1),
+                    "amber": (curses.COLOR_YELLOW, -1),
                     "banner_on": (curses.COLOR_BLACK, curses.COLOR_MAGENTA),
                     "banner_off": (curses.COLOR_MAGENTA, curses.COLOR_BLACK),
                     "banner_gap": (curses.COLOR_BLACK, curses.COLOR_RED),
                 }
                 flags = {"title": bold, "bad": bold, "bar": bold, "key": bold, "line": dim, "dim": dim,
                          "agent": bold, "plugin": bold, "events": bold, "control": bold,
-                         "status": bold, "focus": bold, "capture": bold, "banner_on": bold,
-                         "banner_off": bold, "banner_gap": bold}
+                         "status": bold, "focus": bold, "capture": bold, "amber": bold,
+                         "banner_on": bold, "banner_off": bold, "banner_gap": bold}
                 for idx, (style, (fg, bg)) in enumerate(pairs8.items(), start=1):
                     curses.init_pair(idx, fg, bg)
                     self.map[style] = curses.color_pair(idx) | flags.get(style, 0)
@@ -3143,7 +3375,7 @@ class CursesAttr:
                 "magenta": bold, "line": dim, "dim": dim, "default": 0, "bar": rev | bold,
                 "key": bold | rev, "orange": bold,
                 "agent": bold, "plugin": bold, "events": bold, "control": bold,
-                "status": bold, "focus": bold, "capture": bold, "banner_on": rev | bold,
+                "status": bold, "focus": bold, "capture": bold, "amber": bold, "banner_on": rev | bold,
                 "banner_off": rev | bold, "banner_gap": rev | bold,
             }
             self.default_attr = 0
@@ -3337,6 +3569,7 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
             pass
 
         poller: LivePoller | None = None
+        audio_poller: AudioAppPoller | None = None
         applied_version = 0
         prev_run_active = False
         if backend is not None:
@@ -3365,6 +3598,8 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
             else:
                 poller.link = {"phone": backend.phone_connected(), "agent": False}
             poller.start()
+            audio_poller = AudioAppPoller(backend)
+            audio_poller.start()
             app = AppState(state, backend=backend)
             app.auto_args = auto_args or []
             app.auto_profile = auto_profile or {}
@@ -3394,6 +3629,15 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
                 _link = poller.link_status()
                 app.demo.phone_connected = bool(_link.get("phone", False))
                 app.demo.agent_running = bool(_link.get("agent", False))
+            if audio_poller is not None:
+                _ai = audio_poller.status()
+                app.demo.active_audio_pkg = str(_ai.get("package") or "")
+                app.demo.active_audio_playing = bool(_ai.get("playing", False))
+                app.demo.active_audio_source = str(_ai.get("source") or "")
+                app.demo.active_audio_title = str(_ai.get("title") or "")
+                app.demo.active_audio_artist = str(_ai.get("subtitle") or "")
+            if app.live:
+                app.demo.audio_mode = app.audio_mode()
             for lvl, src, txt in app.pop_churn_events():
                 app.demo.add_log(lvl, src, txt)
                 app.set_msg(f"{src}: {txt}")
@@ -3464,6 +3708,8 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
         # proper quit (q / quit): stop app churn, return phone to HOME if needed, stop run + agent
         if poller is not None:
             poller.stop()
+        if audio_poller is not None:
+            audio_poller.stop()
         if backend is not None:
             churn_was_active = app.churn_worker is not None and app.churn_worker.active
             if app.churn_worker is not None and app.churn_worker.active:
@@ -3774,10 +4020,57 @@ class AppState:
         total = baseline + n * per_stressor + combos
         return min(total, budget)
 
+    def audio_mode(self) -> str:
+        """Return 'plugin' (instrumented app), 'pluginless' (other app / no plugin) or 'none'."""
+        if not self.live:
+            return "plugin"
+        d = self.demo
+        pkg = str(getattr(d, "active_audio_pkg", "") or "")
+        playing = bool(getattr(d, "active_audio_playing", False))
+        plugin_pkg = getattr(self.backend, "plugin_package", "dev.stefan.nocturne") or "dev.stefan.nocturne"
+        data = self._probe_metrics()
+        fresh = False
+        play_ready = False
+        if data is not None:
+            _src, m, age = data
+            fresh = 0.0 <= age <= 3.0
+            play_ready = fresh and int(m.get("playReady", 0) or 0) == 1
+        if playing and pkg:
+            if pkg == plugin_pkg and fresh:
+                return "plugin"
+            return "pluginless"
+        if play_ready:
+            return "plugin"
+        if bool(getattr(d, "audio_music_active", False)):
+            return "pluginless"
+        return "none"
+
     def _preflight_error(self, test_duration_s: float | None) -> str:
-        """Return '' when the plugin reports a valid test precondition, else a reason."""
+        """Return '' when the active audio app reports a valid test precondition, else a reason."""
+        mode = self.audio_mode()
+        if mode == "pluginless":
+            d = self.demo
+            if getattr(d, "connection_error", ""):
+                return f"agent link error: {d.connection_error[:60]}"
+            if not getattr(d, "phone_connected", True):
+                return "phone not connected"
+            if not getattr(d, "agent_running", True):
+                return "heckler-agent not running"
+            if not getattr(d, "audio_music_active", False):
+                return "no audio playback detected on phone (agent reports audioMusicActive=false)"
+            try:
+                vol = int(getattr(d, "audio_volume_music", -1))
+            except Exception:
+                vol = -1
+            if vol == 0:
+                return "media volume is 0 — playback is inaudible"
+            if not getattr(d, "safety_ok", True):
+                return "safety watchdog is not OK"
+            return ""
         data = self._probe_metrics()
         if data is None:
+            if not getattr(self.demo, "audio_music_active", False):
+                return "no audio playback detected on phone (audioMusicActive=false)"
             return "no heckler-plugin source connected"
         src, m, age = data
         if age < 0 or age > 3.0:
@@ -3833,6 +4126,8 @@ class AppState:
         """Ask the plugin app to prepare for a test (async; result arrives via pop_results)."""
         if not self.live or self.backend is None:
             return "not connected"
+        if self.audio_mode() == "pluginless":
+            return "skipped — active audio app has no plugin"
         backend = self.backend
         pkg = getattr(backend, "plugin_package", "dev.stefan.nocturne")
 
@@ -3854,6 +4149,11 @@ class AppState:
         extra = getattr(self, "auto_args", []) if cmd == "start_auto" else None
         if with_capture and cmd in ("start_auto", "start_manual"):
             self.capture_run_override = True
+        if self.audio_mode() == "pluginless":
+            pkg = str(getattr(self.demo, "active_audio_pkg", "") or "unknown app")
+            self.demo.add_log("WARN", "host",
+                              f"plugin-less mode: {pkg} has no plugin — generic preflight; "
+                              f"objective gap capture is the only automatic dropout detection")
 
         def work() -> None:
             cap_res = ""
@@ -3975,7 +4275,7 @@ class AppState:
                     err = self._preflight_error(self._estimate_auto_seconds())
                     if err:
                         self.demo.add_log("WARN", "host", f"start_auto blocked by preflight: {err}")
-                        if ("not playing" in err or "background" in err) and "no heckler-plugin" not in err:
+                        if ("not playing" in err or "background" in err) and "no heckler-plugin" not in err and self.audio_mode() != "pluginless":
                             self._plugin_cmd("prepare")
                             self.set_msg(f"start blocked: {err} — sent plugin prepare; retry a in ~2 s")
                         else:
@@ -3983,7 +4283,7 @@ class AppState:
                     else:
                         self._set_run_churn(False)
                         r = self._agent_start("start_auto")
-                        self.set_msg(f"preflight OK · start_auto (no app churn) → {r}")
+                        self.set_msg(f"preflight OK{' (plugin-less)' if self.audio_mode() == 'pluginless' else ''} · start_auto (no app churn) → {r}")
             else:
                 self.set_msg("start_auto is only available in live mode")
         elif ch == ord("A"):
@@ -3994,7 +4294,7 @@ class AppState:
                     err = self._preflight_error(self._estimate_auto_seconds())
                     if err:
                         self.demo.add_log("WARN", "host", f"start_auto blocked by preflight: {err}")
-                        if ("not playing" in err or "background" in err) and "no heckler-plugin" not in err:
+                        if ("not playing" in err or "background" in err) and "no heckler-plugin" not in err and self.audio_mode() != "pluginless":
                             self._plugin_cmd("prepare")
                             self.set_msg(f"start blocked: {err} — sent plugin prepare; retry A in ~2 s")
                         else:
@@ -4002,7 +4302,7 @@ class AppState:
                     else:
                         self._set_run_churn(True)
                         r = self._agent_start("start_auto")
-                        self.set_msg(f"preflight OK · start_auto (with app churn) → {r}")
+                        self.set_msg(f"preflight OK{' (plugin-less)' if self.audio_mode() == 'pluginless' else ''} · start_auto (with app churn) → {r}")
             else:
                 self.set_msg("start_auto is only available in live mode")
         elif ch == ord("m"):
@@ -4013,7 +4313,7 @@ class AppState:
                     err = self._preflight_error(None)
                     if err:
                         self.demo.add_log("WARN", "host", f"start_manual blocked by preflight: {err}")
-                        if ("not playing" in err or "background" in err) and "no heckler-plugin" not in err:
+                        if ("not playing" in err or "background" in err) and "no heckler-plugin" not in err and self.audio_mode() != "pluginless":
                             self._plugin_cmd("prepare")
                             self.set_msg(f"start blocked: {err} — sent plugin prepare; retry m in ~2 s")
                         else:
@@ -4021,13 +4321,15 @@ class AppState:
                     else:
                         self.run_churn_override = None
                         r = self._agent_start("start_manual")
-                        self.set_msg(f"preflight OK · start_manual → {r}")
+                        self.set_msg(f"preflight OK{' (plugin-less)' if self.audio_mode() == 'pluginless' else ''} · start_manual → {r}")
             else:
                 self.set_msg("start_manual is only available in live mode")
         elif ch == ord("b"):
             if self.live:
                 if self.demo.running:
                     self.set_msg("run is active — plugin prepare skipped")
+                elif self.audio_mode() == "pluginless":
+                    self.set_msg("active audio app has no plugin — plugin prepare skipped")
                 else:
                     r = self._plugin_cmd("prepare")
                     self.set_msg(f"plugin prepare (play + background off) → {r}")
@@ -4241,7 +4543,7 @@ class AppState:
                         self.set_msg(f"start blocked: {err} — use 'start_auto force' or 'start_auto_churn force' to override")
                         return
                 self._set_run_churn(with_churn)
-                self.set_msg(f"start_auto{' (with app churn)' if with_churn else ' (no app churn)'} → {self._agent_start('start_auto')} (profile)")
+                self.set_msg(f"start_auto{' (with app churn)' if with_churn else ' (no app churn)'}{' (plugin-less)' if self.audio_mode() == 'pluginless' else ''} → {self._agent_start('start_auto')} (profile)")
                 return
             if cmd in ("start_manual", "manual"):
                 if arg.strip().lower() != "force":
@@ -4251,7 +4553,7 @@ class AppState:
                         self.set_msg(f"start blocked: {err} — use 'start_manual force' to override")
                         return
                 self.run_churn_override = None
-                self.set_msg(f"start_manual → {self._agent_start('start_manual')}")
+                self.set_msg(f"start_manual{' (plugin-less)' if self.audio_mode() == 'pluginless' else ''} → {self._agent_start('start_manual')}")
                 return
             if cmd in ("preflight", "check"):
                 err = self._preflight_error(self._estimate_auto_seconds())
