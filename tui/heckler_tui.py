@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.2.2"
+TUI_VERSION = "2.2.3"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -2612,7 +2612,7 @@ def build_dashboard_lines(demo: DemoState, inner_w: int, include_now_playing: bo
         label_seg = f"{icon} {label:<13}"
         avail = max(4, w - len(circle) - len(label_seg) - 1)
         lstyle = "default" if style in ("dim", "warn", "bad") else style
-        light_style = "amber" if light == "warn" else light
+        light_style = {"good": "green_hi", "warn": "amber"}.get(light, light)
         st_style = "amber" if style == "warn" else style
         out.append([
             Seg(circle, light_style),
@@ -3318,8 +3318,8 @@ class CursesAttr:
             "magenta": bold, "line": dim, "dim": dim, "default": 0, "bar": rev | bold,
             "key": bold | rev, "orange": bold,
             "agent": bold, "plugin": bold, "events": bold, "control": bold,
-            "status": bold, "focus": bold, "capture": bold, "amber": bold, "banner_on": rev | bold,
-            "banner_off": rev | bold, "banner_gap": rev | bold,
+            "status": bold, "focus": bold, "capture": bold, "amber": bold, "green_hi": bold,
+            "banner_on": rev | bold, "banner_off": rev | bold, "banner_gap": rev | bold,
         }
         self.default_attr = self.map["default"]
         try:
@@ -3354,6 +3354,7 @@ class CursesAttr:
                     "focus": (251, 233),    # focused border
                     "capture": (175, 233),     # dragonPink — objective gap capture
                     "amber": (214, 233),       # bright amber — distinguishable from green
+                    "green_hi": (114, 233),    # strong bright green — dashboard Go circles
                     "banner_on": (233, 175),   # dark on dragonPink
                     "banner_off": (175, 235),  # dragonPink on dark panel
                     "banner_gap": (233, 167),  # dark on red — gap active alarm
@@ -3361,7 +3362,7 @@ class CursesAttr:
                 flags = {"title": bold, "bad": bold, "bar": bold, "key": bold,
                          "agent": bold, "plugin": bold, "events": bold, "control": bold,
                          "status": bold, "focus": bold, "capture": bold, "amber": bold,
-                         "banner_on": bold, "banner_off": bold, "banner_gap": bold}
+                         "green_hi": bold, "banner_on": bold, "banner_off": bold, "banner_gap": bold}
                 for idx, (style, (fg, bg)) in enumerate(pairs.items(), start=1):
                     curses.init_pair(idx, fg, bg)
                     self.map[style] = curses.color_pair(idx) | flags.get(style, 0)
@@ -3388,6 +3389,7 @@ class CursesAttr:
                     "focus": (curses.COLOR_WHITE, -1),
                     "capture": (curses.COLOR_MAGENTA, -1),
                     "amber": (curses.COLOR_YELLOW, -1),
+                    "green_hi": (curses.COLOR_GREEN, -1),
                     "banner_on": (curses.COLOR_BLACK, curses.COLOR_MAGENTA),
                     "banner_off": (curses.COLOR_MAGENTA, curses.COLOR_BLACK),
                     "banner_gap": (curses.COLOR_BLACK, curses.COLOR_RED),
@@ -3395,7 +3397,7 @@ class CursesAttr:
                 flags = {"title": bold, "bad": bold, "bar": bold, "key": bold, "line": dim, "dim": dim,
                          "agent": bold, "plugin": bold, "events": bold, "control": bold,
                          "status": bold, "focus": bold, "capture": bold, "amber": bold,
-                         "banner_on": bold, "banner_off": bold, "banner_gap": bold}
+                         "green_hi": bold, "banner_on": bold, "banner_off": bold, "banner_gap": bold}
                 for idx, (style, (fg, bg)) in enumerate(pairs8.items(), start=1):
                     curses.init_pair(idx, fg, bg)
                     self.map[style] = curses.color_pair(idx) | flags.get(style, 0)
@@ -3407,8 +3409,8 @@ class CursesAttr:
                 "magenta": bold, "line": dim, "dim": dim, "default": 0, "bar": rev | bold,
                 "key": bold | rev, "orange": bold,
                 "agent": bold, "plugin": bold, "events": bold, "control": bold,
-                "status": bold, "focus": bold, "capture": bold, "amber": bold, "banner_on": rev | bold,
-                "banner_off": rev | bold, "banner_gap": rev | bold,
+                "status": bold, "focus": bold, "capture": bold, "amber": bold, "green_hi": bold,
+                "banner_on": rev | bold, "banner_off": rev | bold, "banner_gap": rev | bold,
             }
             self.default_attr = 0
 
