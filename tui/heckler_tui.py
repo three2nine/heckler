@@ -839,23 +839,24 @@ def build_events_lines(demo: DemoState, inner_w: int) -> tuple[list[list[Seg]], 
     return head, rows
 
 
-def build_gaps_readout_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
+def build_gaps_readout_lines(demo: DemoState, inner_w: int, max_gaps: int = 4) -> list[list[Seg]]:
     """Bottom-left pane: objective gaps and the provisional readout."""
     out: list[list[Seg]] = []
     w = max(40, inner_w)
+    max_gaps = max(0, max_gaps)
 
-    out.append([Seg(f" {I_GAP} OBJECTIVE GAPS", "title"), Seg(f"  {len(demo.gaps)} detected", "dim")])
+    gap_note = f"  {len(demo.gaps)} detected" if len(demo.gaps) <= max_gaps else f"  {len(demo.gaps)} detected · last {max_gaps} shown"
+    out.append([Seg(f" {I_GAP} OBJECTIVE GAPS", "title"), Seg(gap_note, "dim")])
     if not demo.gaps:
         out.append([Seg("none detected", "dim")])
-    for g in demo.gaps[-4:]:
-        out.append([
-            Seg(f"{fmt_time_dec(g.t)}  ", "dim"),
-            Seg(f"{g.duration_ms:>4} ms  ", "warn"),
-            Seg(f"min {g.min_dbfs:.1f} dBFS  ", "dim"),
-            Seg(g.phase, "default"),
-        ])
-    if len(demo.gaps) > 4:
-        out.append([Seg(f"… {len(demo.gaps) - 4} more in run log", "dim")])
+    elif max_gaps > 0:
+        for g in demo.gaps[-max_gaps:]:
+            out.append([
+                Seg(f"{fmt_time_dec(g.t)}  ", "dim"),
+                Seg(f"{g.duration_ms:>4} ms  ", "warn"),
+                Seg(f"min {g.min_dbfs:.1f} dBFS  ", "dim"),
+                Seg(g.phase, "default"),
+            ])
 
     out.append([])
     out.append([Seg(f" {I_FLAG} READOUT", "title"), Seg("  provisional, from current trials", "dim")])
@@ -1024,9 +1025,9 @@ def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
 def pane_sizes(width: int, height: int) -> tuple[int, int, int, int, int, int, int]:
     """Return (top_h, bottom_h, control_w, left_w, analysis_h, events_h, gaps_h).
 
-    Target 200x70: header 3 rows; status stream 200x15 on top; below, the
-    left 150 columns stack ANALYSIS (22), CUTOUT EVENTS (16) and
-    GAPS & READOUT (14) while CONTROL fills the right 50x52.
+    Target 175x60: header 3 rows; status stream 175x13 on top; below, the
+    left 131 columns stack ANALYSIS (25), EVENTS (10) and GAPS & READOUT (9)
+    while CONTROL fills the right 44x44.
     """
     body_h = height - 3  # three header rows
     top_h = max(8, min(16, int(round(body_h * 0.22))))
@@ -1036,7 +1037,7 @@ def pane_sizes(width: int, height: int) -> tuple[int, int, int, int, int, int, i
     left_w = width - control_w
 
     gaps_h = max(8, min(11, int(round(bottom_h * 0.21))))
-    analysis_h = max(12, min(25, int(round(bottom_h * 0.48))))
+    analysis_h = max(12, min(25, int(round(bottom_h * 0.56))))
     events_h = bottom_h - analysis_h - gaps_h
     if events_h < 5:
         events_h = 5
@@ -1111,7 +1112,10 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
                           focused=(focus == "events"), badge=badge_events)
 
     # --- left column bottom: objective gaps + readout (fixed at bottom-left) ---
-    gaps_lines = build_gaps_readout_lines(demo, inner_left_w)
+    # reserve room in the gaps pane for gap title, blank separator, readout title, readout lines
+    has_readout_parts = any(r.confirmed for r in demo.thresholds) or any(not r.confirmed and "in progress" in r.outcome for r in demo.thresholds)
+    gap_cap = max(0, (gaps_h - 2) - (4 + (1 if has_readout_parts else 0)))
+    gaps_lines = build_gaps_readout_lines(demo, inner_left_w, max_gaps=gap_cap)
     gaps_box = make_box(f" {I_GAP} GAPS & READOUT", gaps_lines, left_w, gaps_h)
 
     left_rows = analysis_box + events_box + gaps_box
@@ -1779,8 +1783,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--demo", action="store_true", help="run the interactive demo (default)")
     parser.add_argument("--snapshot", action="store_true", help="print a static plain-text preview and exit")
     parser.add_argument("--key-test", action="store_true", help="open the key repeat test panel immediately")
-    parser.add_argument("--width", type=int, default=200, help="snapshot width in columns (default 200)")
-    parser.add_argument("--height", type=int, default=70, help="snapshot height in rows (default 70)")
+    parser.add_argument("--width", type=int, default=175, help="snapshot width in columns (default 175)")
+    parser.add_argument("--height", type=int, default=60, help="snapshot height in rows (default 60)")
     args = parser.parse_args(argv)
 
     demo = DemoState()

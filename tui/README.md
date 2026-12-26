@@ -2,7 +2,7 @@
 
 Three-pane terminal UI for the heckler package.
 
-Target terminal: **200 columns × 70 rows** (the layout also works from 104 × 28
+Target terminal: **175 columns × 60 rows** (the layout also works from 104 × 28
 upward; resize at any time).
 
 This first draft runs on **invented demo data only** — it does not talk to a
@@ -15,9 +15,9 @@ phone, to adb or to the heckler-agent yet. Everything is clearly marked
 # interactive demo (needs a real terminal, ~160x50)
 python3 tui/heckler_tui.py --demo
 
-# static plain-text preview, 200x70 default
+# static plain-text preview, 175x60 default
 python3 tui/heckler_tui.py --snapshot
-python3 tui/heckler_tui.py --snapshot --width 200 --height 70
+python3 tui/heckler_tui.py --snapshot --width 175 --height 60
 ```
 
 No third-party packages: Python 3.13 standard library + `curses`.
@@ -55,9 +55,9 @@ the panel; no cutouts are logged while it is open.
 └──────────────────────────────────────────────────────────────┴───────────────────────────┘
 ```
 
-At 200x70: header 3 rows; status stream 200x15 on top; below, the left 150
-columns stack ANALYSIS (22), EVENTS (16) and GAPS & READOUT (14); CONTROL
-fills the right 50x52. Adding cutout or stop events scrolls inside the EVENTS
+At 175x60: header 3 rows; status stream 175x13 on top; below, the left 131
+columns stack ANALYSIS (25), EVENTS (10) and GAPS & READOUT (9); CONTROL
+fills the right 44x44. Adding cutout or stop events scrolls inside the EVENTS
 window only — the gaps/readout window stays pinned at the bottom-left.
 
 ## Look and theme
