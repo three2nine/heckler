@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.6.0"
+TUI_VERSION = "2.6.1"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -3747,6 +3747,7 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
         audio_poller: AudioAppPoller | None = None
         applied_version = 0
         prev_run_active = False
+        next_agent_relaunch_at = 0.0
         if backend is not None:
             startup_msgs: list[tuple[str, str, str]] = []
             pid = backend.agent_pid()
@@ -3804,6 +3805,17 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
                 _link = poller.link_status()
                 app.demo.phone_connected = bool(_link.get("phone", False))
                 app.demo.agent_running = bool(_link.get("agent", False))
+                if (app.demo.connection_error and app.demo.phone_connected
+                        and not app.demo.agent_running and time.monotonic() >= next_agent_relaunch_at):
+                    next_agent_relaunch_at = time.monotonic() + 5.0
+                    app.demo.add_log("WARN", "host", "heckler-agent not running — relaunching it on the phone")
+                    _backend = backend
+                    def _relaunch_agent(b=_backend):
+                        try:
+                            b.start_agent()
+                        except Exception:
+                            pass
+                    threading.Thread(target=_relaunch_agent, name="heckler-tui-relaunch-agent", daemon=True).start()
             if audio_poller is not None:
                 _ai = audio_poller.status()
                 app.demo.active_audio_pkg = str(_ai.get("package") or "")
@@ -4096,7 +4108,14 @@ class AppState:
         return "objective gap capture OFF — tap-only"
 
     def toggle_capture(self) -> str:
-        return self.set_capture(not self.capture_monitor)
+        if not self.live or self.backend is None:
+            return "objective gap capture is only available in live mode"
+        if self.demo.running:
+            return "run active — objective gap capture is automatic during tests"
+        # trust actual agent state when connected; if connection is down assume OFF so o starts it
+        actual_on = (bool(getattr(self.demo, "capture_ok", False))
+                     and not bool(getattr(self.demo, "connection_error", "")))
+        return self.set_capture(not actual_on)
 
     def toggle_monitor_load(self, which: str) -> str:
         if not self.live or self.backend is None:
