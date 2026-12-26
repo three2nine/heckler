@@ -42,7 +42,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -167,13 +166,13 @@ fun RunScreen(
 
         Spacer(Modifier.height(12.dp))
 
-        // cut-out summary card (the big cut-out button itself floats in the lower-left corner)
+        // cutout summary card (the big cutout button itself floats in the lower-left corner)
         GlassCard(tint = Hk.Accent2, contentPadding = PaddingValues(16.dp)) {
             val events = ui.events.filter { !it.undone }
             val last = events.lastOrNull()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("cut-outs", color = Hk.InkFaint, fontSize = 11.5.sp, letterSpacing = 0.4.sp)
+                    Text("cutouts", color = Hk.InkFaint, fontSize = 11.5.sp, letterSpacing = 0.4.sp)
                     Text("${events.size}", color = Hk.Ink, fontSize = 34.sp, fontWeight = FontWeight.Light, lineHeight = 38.sp)
                     if (last != null) {
                         Text(
@@ -266,7 +265,7 @@ fun RunScreen(
         Spacer(Modifier.height(200.dp))
     }
         if (ui.running) {
-            // floating cut-out button: pinned lower-left so the rest of the run screen scrolls freely
+            // floating cutout button: pinned lower-left so the rest of the run screen scrolls freely
             FloatingCutoutButton(
                 ui,
                 Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start = 14.dp, bottom = 14.dp)
@@ -291,7 +290,7 @@ private fun FloatingCutoutButton(ui: UiState, modifier: Modifier = Modifier) {
         if (count > 0) {
             Box(
                 Modifier.align(Alignment.TopEnd).size(32.dp).clip(CircleShape)
-                    .background(Brush.linearGradient(listOf(Color(0xFF1B2A48), Color(0xFF0A101F))))
+                    .background(Color(0xFF1A2740))
                     .border(1.dp, Color.White.copy(alpha = 0.38f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
@@ -337,35 +336,20 @@ fun BigCutoutButton(ui: UiState, modifier: Modifier = Modifier, dense: Boolean =
             val w = size.width
             val r = w / 2f - 3.dp.toPx()
             val c = Offset(w / 2f, size.height / 2f)
-            // outer pulse glow
+            // flat outer pulse ring
             drawCircle(
-                color = (if (showLogged) Hk.Good else Hk.Accent).copy(alpha = 0.05f + 0.10f * pulse),
-                radius = r * (0.98f + 0.02f * pulse), center = c
+                color = (if (showLogged) Hk.Good else Hk.Accent).copy(alpha = 0.08f + 0.10f * pulse),
+                radius = r * (1.0f + 0.02f * pulse), center = c
             )
-            // frosted glass body
-            drawCircle(
-                brush = Brush.radialGradient(
-                    0f to Color.White.copy(alpha = 0.60f),
-                    0.16f to Color.White.copy(alpha = 0.28f),
-                    0.42f to Color(0xFF1B2B48).copy(alpha = 0.97f),
-                    0.70f to Color(0xFF0D1729),
-                    1f to Color(0xFF080E1A),
-                    center = Offset(c.x - r * 0.32f, c.y - r * 0.38f), radius = r * 1.9f
-                ),
-                radius = r, center = c
-            )
-            // specular rim
-            drawCircle(
-                brush = Brush.linearGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.95f), Color.White.copy(alpha = 0.15f), Color.White.copy(alpha = 0.55f)),
-                    start = Offset(c.x - r, c.y - r), end = Offset(c.x + r, c.y + r)
-                ),
-                radius = r, center = c, style = Stroke(1.6.dp.toPx())
-            )
+            // flat frosted body (opaque so scrolling content never bleeds through)
+            drawCircle(color = Color(0xFF101A2E), radius = r, center = c)
+            drawCircle(color = Color.White.copy(alpha = 0.06f), radius = r * 0.84f, center = c)
+            // flat rim
+            drawCircle(color = Color.White.copy(alpha = 0.55f), radius = r, center = c, style = Stroke(1.6.dp.toPx()))
             drawCircle(color = Color.White.copy(alpha = 0.14f), radius = r - 4.dp.toPx(), center = c, style = Stroke(1.dp.toPx()))
-            // inner highlight arc
+            // flat inner highlight arc
             drawArc(
-                color = Color.White.copy(alpha = 0.45f),
+                color = Color.White.copy(alpha = 0.40f),
                 startAngle = 200f, sweepAngle = 105f, useCenter = false,
                 topLeft = Offset(c.x - r * 0.82f, c.y - r * 0.82f),
                 size = Size(r * 1.64f, r * 1.64f),
@@ -384,14 +368,14 @@ fun BigCutoutButton(ui: UiState, modifier: Modifier = Modifier, dense: Boolean =
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                if (showLogged) "logged" else "cut-out",
+                if (showLogged) "logged" else "cutout",
                 color = if (showLogged) Hk.Good else Hk.Ink,
                 fontSize = if (dense) 19.sp else 23.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp
             )
             Spacer(Modifier.height(3.dp))
             Text(
                 when {
-                    showLogged -> "cut-out saved"
+                    showLogged -> "cutout saved"
                     lockRemain > 0 -> "wait ${(lockRemain + 999) / 1000} s"
                     ui.phaseKind == "ramp_down" -> "ramp-down"
                     else -> if (dense) "tap on audio cut" else "tap when audio cuts"
@@ -412,7 +396,7 @@ fun IntensityBar(current: Float, target: Float, color: Color, modifier: Modifier
         val fw = w * (current.coerceIn(0f, 100f) / 100f)
         if (fw > 1f) {
             drawRoundRect(
-                brush = Brush.horizontalGradient(listOf(color.copy(alpha = 0.85f), color)),
+                color = color,
                 size = Size(fw.coerceAtLeast(h), h),
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r)
             )
@@ -442,7 +426,7 @@ private fun FinishedPanel(ui: UiState, reportJson: String?, onOpenReport: () -> 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Tag("run ${ui.runId ?: "-"}", Hk.InkDim)
             Tag("duration ${formatElapsed(ui.elapsedSec)}", Hk.InkDim)
-            Tag("cut-outs ${report?.optJSONArray("events")?.let { a -> (0 until a.length()).count { a.optJSONObject(it)?.optBoolean("undone", false) != true } } ?: ui.events.count { !it.undone }}", Hk.InkDim)
+            Tag("cutouts ${report?.optJSONArray("events")?.let { a -> (0 until a.length()).count { a.optJSONObject(it)?.optBoolean("undone", false) != true } } ?: ui.events.count { !it.undone }}", Hk.InkDim)
         }
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -523,7 +507,7 @@ private fun MetricsCard(ui: UiState) {
             )
             MetricTile(
                 "detection", "${ui.events.count { !it.undone }} / ${ui.gaps.size}",
-                "cut-outs / gaps · screen ${if (t.screenOn) "on" else "off"} · button ${ui.buttonMode}",
+                "cutouts / gaps · screen ${if (t.screenOn) "on" else "off"} · button ${ui.buttonMode}",
                 Modifier.weight(1f)
             )
         }
@@ -570,7 +554,7 @@ private fun EventsCard(ui: UiState) {
         }
         Spacer(Modifier.height(8.dp))
         if (events.isEmpty()) {
-            Text("no cut-outs yet. each tap stores the last 25 s and the next 5 s of telemetry around the event.", color = Hk.InkDim, fontSize = 12.5.sp, lineHeight = 18.sp)
+            Text("no cutouts yet. each tap stores the last 25 s and the next 5 s of telemetry around the event.", color = Hk.InkDim, fontSize = 12.5.sp, lineHeight = 18.sp)
         } else {
             events.takeLast(5).reversed().forEach { e ->
                 EventRow(e)

@@ -18,6 +18,7 @@ import androidx.core.app.ServiceCompat
 import dev.stefan.heckler.MainActivity
 import dev.stefan.heckler.R
 import dev.stefan.heckler.engine.Engine
+import dev.stefan.heckler.engine.SettingsStore
 import dev.stefan.heckler.engine.UiState
 import dev.stefan.heckler.engine.formatElapsed
 import kotlinx.coroutines.CoroutineScope
@@ -29,7 +30,7 @@ import org.json.JSONObject
 
 /**
  * Foreground service that keeps a run alive, owns the ongoing notification with a STOP action,
- * hosts the floating cut-out overlay button and carries the mediaProjection foreground type
+ * hosts the floating cutout overlay button and carries the mediaProjection foreground type
  * while AudioPlaybackCapture is active.
  */
 class HecklerService : Service() {
@@ -112,7 +113,7 @@ class HecklerService : Service() {
 
     private fun onUi(ui: UiState) {
         // overlay only while the target app (or anything else) is in front; heckler's own run screen
-        // already has the floating in-app cut-out button in the lower-left corner
+        // already has the floating in-app cutout button in the lower-left corner
         val wantOverlay = ui.running && ui.buttonMode == "overlay" && !ui.appInForeground
         if (wantOverlay) showOverlay() else hideOverlay()
 
@@ -228,7 +229,7 @@ class HecklerService : Service() {
             val tel = ui.telemetry
             val short = buildString {
                 append(ui.phaseTitle)
-                append(" · cut-outs ").append(cutCount)
+                append(" · cutouts ").append(cutCount)
                 if (ui.audioGap) append(" · gap!")
             }
             builder.setContentText(short.take(120))
@@ -236,7 +237,7 @@ class HecklerService : Service() {
                 append(ui.phaseTitle)
                 if (ui.holdSec > 0f) append(" (dwell ${ui.dwellElapsedSec.toInt()}/${ui.holdSec.toInt()} s)")
                 append("\nnext: ").append(ui.nextText)
-                append("\ncut-outs ").append(cutCount)
+                append("\ncutouts ").append(cutCount)
                 tel?.let {
                     append(" · battery ").append(it.batteryPct).append("%")
                     it.batteryTempC?.let { t -> append(" · ").append("%.1f".format(t)).append("°C") }
@@ -305,6 +306,15 @@ class HecklerService : Service() {
                     } catch (_: Exception) {
                     }
                 }
+            },
+            onDragEnd = {
+                val lp = overlayParams
+                if (lp != null) {
+                    // remember the dragged position across runs and app restarts
+                    SettingsStore.update { it.copy(overlayX = lp.x, overlayY = lp.y) }
+                    Engine.noteOverlayPosition(lp.x, lp.y)
+                    Log.i(TAG, "overlay cutout button dragged to x=${lp.x} y=${lp.y} (saved)")
+                }
             }
         )
         val lp = WindowManager.LayoutParams(
@@ -314,15 +324,19 @@ class HecklerService : Service() {
             PixelFormat.TRANSLUCENT
         )
         lp.gravity = Gravity.TOP or Gravity.START
-        // floating cut-out button sits in the lower-left corner so the target app stays readable/usable
-        lp.x = (6 * dm.density).toInt()
-        lp.y = (dm.heightPixels - size - (118 * dm.density).toInt()).coerceAtLeast(0)
+        // default: lower-left corner; a dragged position is restored from settings (survives app restarts)
+        val settings = SettingsStore.current
+        val defaultX = (6 * dm.density).toInt()
+        val defaultY = (dm.heightPixels - size - (118 * dm.density).toInt()).coerceAtLeast(0)
+        lp.x = (if (settings.overlayX >= 0) settings.overlayX else defaultX).coerceIn(0, (dm.widthPixels - size).coerceAtLeast(0))
+        lp.y = (if (settings.overlayY >= 0) settings.overlayY else defaultY).coerceIn(0, (dm.heightPixels - size).coerceAtLeast(0))
+        Engine.noteOverlayPosition(lp.x, lp.y)
         try {
             wm.addView(view, lp)
             overlayView = view
             overlayParams = lp
             Engine.setOverlayActive(true)
-            Log.i(TAG, "overlay cut-out button shown at x=${lp.x} y=${lp.y} size=${size}px")
+            Log.i(TAG, "overlay cutout button shown at x=${lp.x} y=${lp.y} size=${size}px")
         } catch (t: Throwable) {
             Log.e(TAG, "overlay add failed; falling back to in-app button", t)
             Engine.setButtonMode("foreground")

@@ -60,7 +60,7 @@ fun SettingsScreen(
         // ---- listening setup ----
         SectionTitle("listening setup")
         GlassCard(tint = Hk.Accent, contentPadding = PaddingValues(16.dp)) {
-            Text("cut-out button mode", color = Hk.Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text("cutout button mode", color = Hk.Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                 Chip("floating overlay", selected = settings.listening.buttonMode == "overlay") {
@@ -72,7 +72,7 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "overlay keeps heckler's big cut-out button floating above the target audio app so you never switch apps while listening. foreground mode keeps heckler on screen and plays the target audio app in the background. if the overlay permission is missing, runs fall back to foreground mode and record that.",
+                "overlay keeps heckler's big cutout button floating above the target audio app so you never switch apps while listening. foreground mode keeps heckler on screen and plays the target audio app in the background. if the overlay permission is missing, runs fall back to foreground mode and record that.",
                 color = Hk.InkDim, fontSize = 12.sp, lineHeight = 17.sp
             )
             Spacer(Modifier.height(10.dp))
@@ -86,11 +86,22 @@ fun SettingsScreen(
                 Spacer(Modifier.width(8.dp))
                 GlassButton(if (overlayGranted) "open" else "grant", compact = true, onClick = onGrantOverlay)
             }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                GlassButton("reset overlay position", compact = true) {
+                    SettingsStore.update { it.copy(overlayX = -1, overlayY = -1) }
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "the floating cutout button can be dragged anywhere over other apps; its position is remembered across runs and app restarts. reset brings it back to the lower-left corner.",
+                    color = Hk.InkFaint, fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.weight(1f)
+                )
+            }
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("hardware trigger (optional)", color = Hk.Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text("volume up/down logs a cut-out while heckler is in the foreground (e.g. screen-off listening in foreground mode). volume keys are not intercepted in overlay mode or while other apps are focused.", color = Hk.InkFaint, fontSize = 11.5.sp, lineHeight = 15.sp)
+                    Text("volume up/down logs a cutout while heckler is in the foreground (e.g. screen-off listening in foreground mode). volume keys are not intercepted in overlay mode or while other apps are focused.", color = Hk.InkFaint, fontSize = 11.5.sp, lineHeight = 15.sp)
                 }
                 Spacer(Modifier.width(10.dp))
                 GlassSwitch(checked = settings.listening.hardwareTrigger, onChange = { v ->
@@ -158,7 +169,7 @@ fun SettingsScreen(
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("cut-outs needed to confirm", color = Hk.Ink, fontSize = 13.5.sp)
+                    Text("cutouts needed to confirm", color = Hk.Ink, fontSize = 13.5.sp)
                     Text("repeat borderline levels up to 3 trials; 2 or 3 hits at the same level confirm reproducibility", color = Hk.InkFaint, fontSize = 11.5.sp, lineHeight = 15.sp)
                 }
                 Spacer(Modifier.width(8.dp))
@@ -242,13 +253,13 @@ fun SettingsScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("reduce visual effects during tests", color = Hk.Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text("turns off the live aurora motion and the RenderEffect blur layers in favour of translucent gradient panels. lowers heckler's own GPU load so stress results are cleaner. the setting used is recorded in the report.", color = Hk.InkFaint, fontSize = 11.5.sp, lineHeight = 15.sp)
+                    Text("keeps the flat theme even more minimal (dimmer card borders, no animated elements) and marks the run as reduced-effects in the report. the UI never uses color gradients or blur layers, so heckler's own GPU overhead stays low during tests.", color = Hk.InkFaint, fontSize = 11.5.sp, lineHeight = 15.sp)
                 }
                 Spacer(Modifier.width(10.dp))
                 GlassSwitch(checked = settings.reduceEffects, onChange = { v -> SettingsStore.update { it.copy(reduceEffects = v) } })
             }
             Text(
-                "liquid glass: frosted translucent cards over a soft aurora mesh, specular hairline edges and continuous rounded corners. blur uses RenderEffect (Android 12+) with a graceful translucent-gradient fallback on Android 10–11. dark-first.",
+                "liquid glass, flat edition: translucent navy panels on a plain dark background with hairline tinted borders and continuous rounded corners. no color gradients, no blur passes. dark-first.",
                 color = Hk.InkDim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 10.dp)
             )
         }
@@ -290,7 +301,7 @@ fun SettingsScreen(
         GlassCard(contentPadding = PaddingValues(16.dp)) {
             Text("heckler 1.0.0", color = Hk.Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             Text(
-                "package dev.stefan.heckler · minSdk 29 (Android 10) · targetSdk 35 · kotlin + jetpack compose + material3 · non-root · standalone, universal audio cut-out stress companion. optional extras (overlay button, audio capture, hardware trigger, adb control) are marked as such.",
+                "package dev.stefan.heckler · minSdk 29 (Android 10) · targetSdk 35 · kotlin + jetpack compose + material3 · non-root · standalone, universal audio cutout stress companion. optional extras (overlay button, audio capture, hardware trigger, adb control) are marked as such.",
                 color = Hk.InkDim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 4.dp)
             )
         }

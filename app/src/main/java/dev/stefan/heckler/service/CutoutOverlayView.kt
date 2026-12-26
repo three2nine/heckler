@@ -4,10 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.RadialGradient
-import android.graphics.Shader
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.SystemClock
 import android.os.VibrationEffect
@@ -18,14 +16,16 @@ import android.view.View
 import dev.stefan.heckler.engine.Engine
 
 /**
- * Floating liquid-glass cut-out button shown over the target audio app while a run is active.
- * Very large touch target, draggable, haptic + visual acknowledgement, 2.5 s anti-double-tap
- * lockout ring, and an "undo last" affordance is offered in the heckler UI.
+ * Floating flat-glass cutout button shown over the target audio app while a run is active.
+ * Very large touch target, flat opaque body (no gradients), haptic + visual acknowledgement,
+ * 2.5 s anti-double-tap lockout ring, drag to move anywhere (the position is saved on drop by
+ * the service, so it survives runs and app restarts).
  */
 class CutoutOverlayView(
     context: Context,
     private val onTap: () -> Boolean,
-    private val onDrag: (dx: Float, dy: Float) -> Unit
+    private val onDrag: (dx: Float, dy: Float) -> Unit,
+    private val onDragEnd: () -> Unit
 ) : View(context) {
 
     private val density = resources.displayMetrics.density
@@ -39,12 +39,14 @@ class CutoutOverlayView(
     private var lastRawY = 0f
     private val touchSlop = 12f * density
 
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.4f * density }
-    private val innerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 0.8f * density; color = 0x33FFFFFF }
-    private val ringBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3f * density; color = 0x33FFFFFF }
+    private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF101A2E.toInt() }
+    private val innerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(16, 255, 255, 255) }
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.6f * density; color = Color.argb(150, 255, 255, 255) }
+    private val innerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1f * density; color = Color.argb(36, 255, 255, 255) }
+    private val ringBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3f * density; color = Color.argb(40, 255, 255, 255) }
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3f * density; strokeCap = Paint.Cap.ROUND; color = 0xFFFFC27A.toInt() }
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val specPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2.2f * density; strokeCap = Paint.Cap.ROUND; color = Color.argb(110, 255, 255, 255) }
     private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textSize = 17f * density
@@ -52,18 +54,17 @@ class CutoutOverlayView(
         textAlign = Paint.Align.CENTER
     }
     private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xCCFFFFFF.toInt()
+        color = Color.argb(204, 255, 255, 255)
         textSize = 9f * density
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
         textAlign = Paint.Align.CENTER
     }
     private val ackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFB7F5D3.toInt()
+        color = 0xFF7EE2B8.toInt()
         textSize = 17f * density
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         textAlign = Paint.Align.CENTER
     }
-    private val specPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2.2f * density; strokeCap = Paint.Cap.ROUND; color = 0x66FFFFFF }
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -75,7 +76,7 @@ class CutoutOverlayView(
 
     init {
         isClickable = true
-        contentDescription = "heckler cut-out button"
+        contentDescription = "heckler cutout button (drag to move)"
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
 
@@ -91,36 +92,29 @@ class CutoutOverlayView(
         val r = w / 2f - 7f * density
         val now = SystemClock.elapsedRealtime()
 
-        // frosted circular glass body
-        bgPaint.shader = RadialGradient(
-            cx - r * 0.32f, cy - r * 0.38f, r * 1.65f,
-            intArrayOf(0x99FFFFFF.toInt(), 0x3DFFFFFF, 0x24101828, 0x55101828),
-            floatArrayOf(0f, 0.38f, 0.72f, 1f), Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(cx, cy, r, bgPaint)
-
-        // soft accent glow when pressed / acknowledged
-        val glowStrength = when {
-            now < ackUntil -> 1f - (now - (ackUntil - 1300L)).coerceIn(0L, 1300L) / 1300f * 0.5f
-            pressed -> 0.8f
-            else -> 0.35f
+        // flat outer glow circle (state feedback only)
+        val glowColor = when {
+            now < ackUntil -> 0xFF7EE2B8.toInt()
+            now < rejectUntil -> 0xFFFF8D9A.toInt()
+            pressed -> 0xFFB9DDFF.toInt()
+            else -> 0xFF8FD3FF.toInt()
         }
-        val glowColor = if (now < rejectUntil) 0xFFFF7A8A.toInt() else 0xFF8FD3FF.toInt()
-        glowPaint.shader = RadialGradient(
-            cx, cy, r * 1.18f,
-            intArrayOf((0x55 * glowStrength).toInt() shl 24 or (glowColor and 0xFFFFFF), glowColor and 0x00FFFFFF),
-            floatArrayOf(0.62f, 1f), Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(cx, cy, r * 1.18f, glowPaint)
+        val strength = when {
+            now < ackUntil -> 0.22f
+            pressed -> 0.20f
+            else -> 0.12f
+        }
+        glowPaint.color = Color.argb((255 * strength).toInt(), Color.red(glowColor), Color.green(glowColor), Color.blue(glowColor))
+        canvas.drawCircle(cx, cy, r + 5f * density, glowPaint)
 
-        // specular edge highlight
-        rimPaint.shader = LinearGradient(
-            cx - r, cy - r, cx + r, cy + r,
-            intArrayOf(0xF2FFFFFF.toInt(), 0x40FFFFFF, 0x99FFFFFF.toInt()), floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
-        )
+        // flat opaque body + inner disc
+        canvas.drawCircle(cx, cy, r, bodyPaint)
+        canvas.drawCircle(cx, cy, r * 0.84f, innerPaint)
+
+        // flat hairline rims
         canvas.drawCircle(cx, cy, r, rimPaint)
-        canvas.drawCircle(cx, cy, r - 1.8f * density, innerRimPaint)
-        val arcRect = android.graphics.RectF(cx - r * 0.82f, cy - r * 0.82f, cx + r * 0.82f, cy + r * 0.82f)
+        canvas.drawCircle(cx, cy, r - 4f * density, innerRimPaint)
+        val arcRect = RectF(cx - r * 0.82f, cy - r * 0.82f, cx + r * 0.82f, cy + r * 0.82f)
         canvas.drawArc(arcRect, 200f, 110f, false, specPaint)
 
         // lockout ring
@@ -128,7 +122,7 @@ class CutoutOverlayView(
             val frac = (coolUntil - now) / Engine.LOCKOUT_MS.toFloat()
             val ringR = r + 1f * density
             canvas.drawCircle(cx, cy, ringR, ringBgPaint)
-            val rect = android.graphics.RectF(cx - ringR, cy - ringR, cx + ringR, cy + ringR)
+            val rect = RectF(cx - ringR, cy - ringR, cx + ringR, cy + ringR)
             canvas.drawArc(rect, -90f, 360f * frac.coerceIn(0f, 1f), false, ringPaint)
         }
 
@@ -136,13 +130,13 @@ class CutoutOverlayView(
         val centerY = cy + titlePaint.textSize * 0.34f - 4f * density
         if (now < ackUntil) {
             canvas.drawText("logged", cx, centerY, ackPaint)
-            canvas.drawText("cut-out saved", cx, centerY + 15f * density, subPaint)
+            canvas.drawText("cutout saved", cx, centerY + 15f * density, subPaint)
         } else {
-            canvas.drawText("cut-out", cx, centerY, titlePaint)
+            canvas.drawText("cutout", cx, centerY, titlePaint)
             val sub = when {
                 now < coolUntil -> "wait…"
                 now < rejectUntil -> "not now"
-                else -> "tap when audio cuts"
+                else -> "tap · drag to move"
             }
             canvas.drawText(sub, cx, centerY + 15f * density, subPaint)
         }
@@ -178,6 +172,7 @@ class CutoutOverlayView(
                 if (dragging) {
                     dragging = false
                     invalidate()
+                    onDragEnd()
                 } else {
                     performClick()
                 }
@@ -185,7 +180,10 @@ class CutoutOverlayView(
             }
             MotionEvent.ACTION_CANCEL -> {
                 pressed = false
-                dragging = false
+                if (dragging) {
+                    dragging = false
+                    onDragEnd()
+                }
                 invalidate()
                 return true
             }

@@ -224,9 +224,9 @@ object ReportWriter {
             val activeEvents = a.events.filter { !it.undone }
             val peaks = JSONObject().also { j -> a.manualPeakIntensity.forEach { (k, v) -> if (v > 0.5f) j.put(k, round1(v)) } }
             val text = if (activeEvents.isEmpty()) {
-                "No cut-outs were reported during this manual session. Manual mode applies the chosen stressors directly and does not estimate thresholds or attribute causes; use auto mode for threshold attribution."
+                "No cutouts were reported during this manual session. Manual mode applies the chosen stressors directly and does not estimate thresholds or attribute causes; use auto mode for threshold attribution."
             } else {
-                "${activeEvents.size} cut-out(s) logged during this manual session. Attribution is limited to the observed stressor intensities at each event (manual mode does not isolate a single stressor); use auto mode for staircase attribution."
+                "${activeEvents.size} cutout(s) logged during this manual session. Attribution is limited to the observed stressor intensities at each event (manual mode does not isolate a single stressor); use auto mode for staircase attribution."
             }
             conclusion.put("label", "manual_session").put("headline", "manual session — no automatic attribution").put("text", text)
                 .put("likelyStressors", JSONArray()).put("likelyCombos", JSONArray())
@@ -308,7 +308,7 @@ object ReportWriter {
                     if (trials.optInt(j) > 0) parts.add("${cleanNumber(levels.optDouble(j).toFloat())}%: ${hits.optInt(j)}/${trials.optInt(j)}")
                 }
                 sb.append("- ${Stressors.display(t.optString("stressor"))}: ${t.optString("outcome")}")
-                if (parts.isNotEmpty()) sb.append(" | cut-outs/trials at levels: ${parts.joinToString(", ")}")
+                if (parts.isNotEmpty()) sb.append(" | cutouts/trials at levels: ${parts.joinToString(", ")}")
                 sb.append(" | reversals ${t.optInt("reversals")} · sham taps ${t.optInt("shamTaps")}${if (t.optBoolean("shamDone")) "" else " (not run)"} · screening taps ${t.optInt("screenTaps")}\n")
             }
             sb.append("\n")
@@ -325,14 +325,14 @@ object ReportWriter {
                 val names = c.optJSONArray("stressors") ?: JSONArray()
                 val lv = c.optJSONArray("levels") ?: JSONArray()
                 val label = (0 until names.length()).joinToString(" + ") { "${Stressors.display(names.optString(it))} ${cleanNumber(lv.optDouble(it).toFloat())}%" }
-                sb.append("- $label → ${if (c.optBoolean("cutOut")) "cut-out (attributed to the combination)" else "no cut-out"}\n")
+                sb.append("- $label → ${if (c.optBoolean("cutOut")) "cutout (attributed to the combination)" else "no cutout"}\n")
             }
         }
         sb.append("\n")
 
         val events = r.optJSONArray("events") ?: JSONArray()
         val activeEvents = (0 until events.length()).mapNotNull { events.optJSONObject(it) }.filter { !it.optBoolean("undone") }
-        sb.append("cut-out events (${activeEvents.size})\n")
+        sb.append("cutout events (${activeEvents.size})\n")
         if (activeEvents.isEmpty()) sb.append("- none\n")
         for (e in activeEvents) {
             val t = formatElapsed((e.optLong("tMs") / 1000).toInt())
@@ -452,7 +452,7 @@ object ReportWriter {
 
         w.newPage("heckler report")
         w.title("heckler")
-        w.subtitle("audio cut-out stress report")
+        w.subtitle("audio cutout stress report")
         w.gap(8f)
         w.kv("run", "${report.optString("runId")}  ·  mode ${report.optString("mode")}  ·  duration ${formatElapsed((a.durationMs / 1000).toInt())}")
         w.kv("finished", "${report.optString("finishedAtIso")}  ·  reason: ${report.optString("finishReasonText")}")
@@ -490,7 +490,7 @@ object ReportWriter {
             w.gap(8f)
             w.heading("thresholds")
             w.table(
-                listOf("stressor", "levels cut-outs/trials", "confirmed", "borderline", "reversals", "sham", "screening taps", "outcome"),
+                listOf("stressor", "levels cutouts/trials", "confirmed", "borderline", "reversals", "sham", "screening taps", "outcome"),
                 floatArrayOf(0.13f, 0.24f, 0.10f, 0.10f, 0.08f, 0.07f, 0.10f, 0.18f),
                 a.thresholds.map { t ->
                     val lv = t.levels.indices.filter { t.trials[it] > 0 }.joinToString(" ") { "${cleanNumber(t.levels[it])}%:${t.cutOuts[it]}/${t.trials[it]}" }
@@ -502,7 +502,7 @@ object ReportWriter {
                     )
                 }
             )
-            w.bodySmall("levels show cut-outs/trials per level; * = control step not reached before the staircase finished")
+            w.bodySmall("levels show cutouts/trials per level; * = control step not reached before the staircase finished")
         }
 
         w.gap(8f)
@@ -515,17 +515,17 @@ object ReportWriter {
                 val names = c.optJSONArray("stressors") ?: JSONArray()
                 val lv = c.optJSONArray("levels") ?: JSONArray()
                 val label = (0 until names.length()).joinToString(" + ") { "${Stressors.display(names.optString(it))} ${cleanNumber(lv.optDouble(it).toFloat())}%" }
-                w.bullet("$label → ${if (c.optBoolean("cutOut")) "cut-out (attributed to the combination)" else "no cut-out"}")
+                w.bullet("$label → ${if (c.optBoolean("cutOut")) "cutout (attributed to the combination)" else "no cutout"}")
             }
         }
 
         w.gap(8f)
-        w.heading("timeline — stress intensities, cut-outs, objective gaps, thermal")
+        w.heading("timeline — stress intensities, cutouts, objective gaps, thermal")
         w.chart(a)
         w.gap(8f)
 
-        w.heading("cut-out events (${a.events.count { !it.undone }})")
-        if (a.events.none { !it.undone }) w.bullet("no cut-outs reported")
+        w.heading("cutout events (${a.events.count { !it.undone }})")
+        if (a.events.none { !it.undone }) w.bullet("no cutouts reported")
         for (e in a.events.filter { !it.undone }) {
             val ints = e.intensities.filter { it.value > 0.5f }.entries.joinToString(", ") { "${Stressors.display(it.key)} ${cleanNumber(it.value)}%" }
             val t = formatElapsed((e.tMs / 1000).toInt()) + "." + ((e.tMs % 1000) / 100)
@@ -816,13 +816,13 @@ object ReportWriter {
                 lx += pTiny.measureText(label) + 10f
             }
             for (id in activeIds) legend(Stressors.display(id), stressorColorHex(id), true)
-            legend("cut-out", 0xFFDC2626.toInt(), false)
+            legend("cutout", 0xFFDC2626.toInt(), false)
             legend("objective gap", 0xFFEA580C.toInt(), true)
             legend("thermal ≥ moderate", 0x66F59E0B, false)
             y = ly + 12f
             val peakTemp = a.samples.mapNotNull { it.batteryTempC }.maxOrNull()
             val peakZone = a.samples.mapNotNull { it.thermalZoneMaxC }.maxOrNull()
-            bodySmall("peaks: battery ${peakTemp?.let { "%.1f".format(Locale.US, it) } ?: "—"}°C · thermal zone ${peakZone?.let { "%.1f".format(Locale.US, it) } ?: "—"}°C · thermal status ${a.samples.maxOfOrNull { it.thermalStatus } ?: 0} · cut-outs ${a.events.count { !it.undone }} · objective gaps ${a.gaps.size}")
+            bodySmall("peaks: battery ${peakTemp?.let { "%.1f".format(Locale.US, it) } ?: "—"}°C · thermal zone ${peakZone?.let { "%.1f".format(Locale.US, it) } ?: "—"}°C · thermal status ${a.samples.maxOfOrNull { it.thermalStatus } ?: 0} · cutouts ${a.events.count { !it.undone }} · objective gaps ${a.gaps.size}")
         }
 
         private fun niceStep(totalSec: Long): Long = when {

@@ -1,43 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- plain, minimal lowercase "h" in the app's accent gradient (accent → accent2) -->
+    <!-- plain, flat lowercase "h" (small, centered) in the app accent color -->
     <path
-        android:pathData="M43,28 L43,78"
-        android:strokeWidth="6.4"
+        android:pathData="M47.2,37.9 L47.2,68.9"
+        android:strokeColor="#FF8FD3FF"
+        android:strokeWidth="4.2"
         android:strokeLineCap="round"
-        android:strokeLineJoin="round">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:type="linear"
-                android:startX="43"
-                android:startY="28"
-                android:endX="69"
-                android:endY="78">
-                <item android:offset="0" android:color="#FF8FD3FF" />
-                <item android:offset="1" android:color="#FFB9A7FF" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        android:strokeLineJoin="round" />
     <path
-        android:pathData="M43,58 C43,49 49,44.5 55.5,44.5 C63.5,44.5 69,50 69,58.5 L69,78"
-        android:strokeWidth="6.4"
+        android:pathData="M47.2,56.4 C47.2,51.0 51.0,48.1 55.3,48.1 C60.3,48.1 63.4,51.5 63.4,56.6 L63.4,68.9"
+        android:strokeColor="#FF8FD3FF"
+        android:strokeWidth="4.2"
         android:strokeLineCap="round"
-        android:strokeLineJoin="round">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:type="linear"
-                android:startX="43"
-                android:startY="28"
-                android:endX="69"
-                android:endY="78">
-                <item android:offset="0" android:color="#FF8FD3FF" />
-                <item android:offset="1" android:color="#FFB9A7FF" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        android:strokeLineJoin="round" />
 </vector>

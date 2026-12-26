@@ -1,6 +1,6 @@
 # heckler
 
-Android stress-testing companion for audio playback apps. You listen to the **target audio app**, tap the big cut-out button the moment the sound breaks, and heckler isolates stressors, walks adaptive staircases, checks control steps, combines stressors near thresholds and writes a full evidence report.
+Android stress-testing companion for audio playback apps. You listen to the **target audio app**, tap the big cutout button the moment the sound breaks, and heckler isolates stressors, walks adaptive staircases, checks control steps, combines stressors near thresholds and writes a full evidence report.
 
 Standalone, universal, non-root. Name always lowercase: **heckler**.
 
@@ -53,7 +53,7 @@ Everything heckler produces lives in the app's external files directory (no root
                        last telemetry, event count/last event, thresholds, combos, safety,
                        capture state, button mode, last clipboard copy)
   telemetry.jsonl     raw telemetry, one JSON object per line, 1 Hz (appended during the run)
-  events.jsonl        cut-out events incl. 25 s pre-snapshot + 5 s post-snapshot (rewritten)
+  events.jsonl        cutout events incl. 25 s pre-snapshot + 5 s post-snapshot (rewritten)
   report.json         latest finished run (complete report incl. event snapshots)
   report.pdf          latest report as PDF (timeline chart, tables, events, gaps, safety)
   report.txt          latest report as plain self-contained text (what "copy report" copies)
@@ -97,8 +97,8 @@ adb shell am start -n dev.stefan.heckler/.AdbStartActivity --es cmd start_manual
 adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd start_manual \
   --es modules cpu,memory --ei cpu 60 --ei memory 45 --ei duration 0
 
-adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd tap     # log a cut-out (same 2.5 s lockout)
-adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd undo    # undo last cut-out (auto restores controller state)
+adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd tap     # log a cutout (same 2.5 s lockout)
+adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd undo    # undo last cutout (auto restores controller state)
 adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd stop    # smooth stop + report
 adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd capture_stop
 ```
@@ -116,9 +116,9 @@ When a session finishes, the run screen offers **copy report**; the report scree
 ## Modes
 
 ### Manual
-Each module card: enable, intensity 0–100 %, ramp, duration (0 = hold until STOP; when every active module has a finite duration the session ends by itself after the last ramp-down), module options. Start any combination. Big cut-out button, undo, events, live telemetry, safety watchdogs, STOP, report.
+Each module card: enable, intensity 0–100 %, ramp, duration (0 = hold until STOP; when every active module has a finite duration the session ends by itself after the last ramp-down), module options. Start any combination. Big cutout button, undo, events, live telemetry, safety watchdogs, STOP, report.
 
-Manual events are attributed only to the observed intensities at tap time (`manual session — cut-out at CPU 70%, memory 50% …`); manual mode does not estimate thresholds.
+Manual events are attributed only to the observed intensities at tap time (`manual session — cutout at CPU 70%, memory 50% …`); manual mode does not estimate thresholds.
 
 ### Auto (adaptive protocol, deterministic)
 
@@ -126,25 +126,25 @@ Manual events are attributed only to the observed intensities at tap time (`manu
 2. **Screening**: each enabled stressor alone at the screening preset (default 50 %), ramp + dwell (default 5 s + 20 s). Randomised order.
 3. **Threshold staircase** per stressor (randomised block order, starts one level above the screening preset; default levels 30/50/70/85/100 %):
    - trial = 4 s ramp + 15 s hold; a clean pass steps one level up;
-   - a cut-out immediately steps **down** to a 2 s ramp + 7 s recovery hold at the previous level, then repeats the same level (up/down with recovery, reversals counted when direction changes);
-   - level confirmed when cut-outs reach `confirmHits` (2 or 3) within at most 3 trials; 1 hit in 3 trials = borderline (not reproducible);
+   - a cutout immediately steps **down** to a 2 s ramp + 7 s recovery hold at the previous level, then repeats the same level (up/down with recovery, reversals counted when direction changes);
+   - level confirmed when cutouts reach `confirmHits` (2 or 3) within at most 3 trials; 1 hit in 3 trials = borderline (not reproducible);
    - one **control (sham) step** per stressor (2 s ramp + 12 s hold at 0 %) at a seeded random slot: taps there are false positives and are never attributed;
    - passing the top level without confirmation = not reproduced up to max safe level.
-4. **Combinations**: eligible = stressors with a confirmed threshold, sorted by (threshold, id); adjacent pairs are combined at their confirmed levels (5 s ramp + 20 s hold). A cut-out there is attributed to the **combination**; if another eligible stressor exists, a triple with the nearest remaining stressor is run next. No threshold / only one threshold → combinations are skipped and the reason is recorded.
+4. **Combinations**: eligible = stressors with a confirmed threshold, sorted by (threshold, id); adjacent pairs are combined at their confirmed levels (5 s ramp + 20 s hold). A cutout there is attributed to the **combination**; if another eligible stressor exists, a triple with the nearest remaining stressor is run next. No threshold / only one threshold → combinations are skipped and the reason is recorded.
 5. **End**: budget end, STOP/notification STOP, safety limit or protocol completion → smooth ramp-down (2 s protocol / 1.5 s STOP / 0.8 s safety) → report. “Not reproduced” is reported when nothing breaks at the tested safe levels.
 
 Each step is clamped to the remaining budget at start; escalation is fully deterministic. The run seed is stored in the report (`seed 0` = fresh random seed each run; pass a fixed seed via settings/adb to replay order and sham slots).
 
-**Attribution rule**: a tap only means “cut-out at time T”. Labels come from phase isolation + known active stressor/level + repetition (2–3 trials) + combinations, never from a single tap outside a confirmed context. Every event records active stressors, targets, phase, step, trial, RP/level, audio route, volume, screen state, button mode, capture state and the last 25 s of telemetry; the following 5 s are attached when available.
+**Attribution rule**: a tap only means “cutout at time T”. Labels come from phase isolation + known active stressor/level + repetition (2–3 trials) + combinations, never from a single tap outside a confirmed context. Every event records active stressors, targets, phase, step, trial, RP/level, audio route, volume, screen state, button mode, capture state and the last 25 s of telemetry; the following 5 s are attached when available.
 
 ---
 
-## Listening setup & cut-out button
+## Listening setup & cutout button
 
-- **Floating overlay** (default, needs “draw over other apps” consent): the big glass **cut-out** button floats over the target audio app in the lower-left corner. It is draggable, shows the 2.5 s lockout ring, and vibrates + shows “logged” on every accepted tap.
+- **Floating overlay** (default, needs “draw over other apps” consent): the big flat dark **cutout** button floats over the target audio app, starting in the lower-left corner. Drag it anywhere; the position is saved on drop (in heckler's settings) and restored on the next run and after app restarts (`reset overlay position` in settings brings it back). It shows the 2.5 s lockout ring and vibrates + shows “logged” on every accepted tap; a drag never logs a cutout.
 - While heckler's own run screen is in front, the overlay is hidden and the same button floats in the **lower-left corner of the run screen**, so the rest of the run screen scrolls freely underneath.
 - **Heckler foreground mode** (fallback when overlay permission is missing, recorded as such in the report): heckler stays on screen, audio app keeps playing in the background.
-- **Hardware trigger** (optional, settings): volume up/down logs a cut-out while heckler is in the foreground and button mode is foreground. Screen-off volume interception would need an accessibility service and is not implemented.
+- **Hardware trigger** (optional, settings): volume up/down logs a cutout while heckler is in the foreground and button mode is foreground. Screen-off volume interception would need an accessibility service and is not implemented.
 - Anti-double-tap lockout 2.5 s, optional **undo last** (within 12 s; in auto mode the controller state is snapshotted before each tap and restored on undo), monotonic timestamps (`elapsedRealtimeNanos` + run-relative ms).
 - **Objective gap detection** (optional, consent based): settings → enable capture → RECORD_AUDIO + MediaProjection consent. `AudioPlaybackCapture` (API 29+) monitors generic media output (USAGE_MEDIA/GAME/UNKNOWN) and reports silence gaps ≥ 150 ms after sound (quiet threshold −50 dBFS, 20 ms frames) on the same monotonic clock, while a `mediaProjection` foreground service is active. If unavailable/refused/silent, state says so and heckler stays in tap-only detection.
 
@@ -166,22 +166,22 @@ Each step is clamped to the remaining budget at start; escalation is fully deter
 
 **Telemetry @ 1 Hz** (monotonic + wall clock): CPU busy % (+ per-core, freqs, `appCpuPct` of heckler's own process, `cpuSource`), memory (MemAvailable/Total, swap used, ActivityManager low-memory flag), storage free, battery temp/%/charging, thermal zone max, thermal status, audio music-active/route/volume, screen state, capture dBFS/gap flag, intensities, module counters, `onTrimMemory` events. On builds where `/proc/stat` is blocked for apps (the test device does), `cpuPct` is `-1` and per-core values come from `scaling_cur_freq` ratios (`cpuSource: freq_estimate`); `appCpuPct` from `/proc/self/stat` is always the real heckler process CPU usage.
 
-**Report** (`report.json/.pdf/.txt` + csv): config/seed, device/env metadata (model, Android, heckler version, audio route/volume start→end, button/capture mode, battery/temperature start→end, reduce-effects flag), timeline chart (intensity lines vs cut-outs vs objective gaps vs thermal ≥ moderate), threshold table (levels, cut-outs/trials, confirmed/borderline, reversals, control taps), combinations, event table with attribution, objective gaps, safety status, conclusion, notes on limits, raw telemetry files.
+**Report** (`report.json/.pdf/.txt` + csv): config/seed, device/env metadata (model, Android, heckler version, audio route/volume start→end, button/capture mode, battery/temperature start→end, reduce-effects flag), timeline chart (intensity lines vs cutouts vs objective gaps vs thermal ≥ moderate), threshold table (levels, cutouts/trials, confirmed/borderline, reversals, control taps), combinations, event table with attribution, objective gaps, safety status, conclusion, notes on limits, raw telemetry files.
 
 ---
 
 ## UI
 
-Dark-first liquid glass: aurora mesh background, frosted glass cards (`Modifier.blur` / RenderEffect on Android 12+, translucent-gradient fallback on Android 10–11), specular hairline edges, continuous rounded corners, large numeric readouts, lowercase labels, spring micro-interactions.
+Dark-first **flat liquid glass** — strictly no color gradients, no blur passes, no animated background: plain `#05070D` background, flat navy panels (`#0E1628`) with hairline borders tinted per section, flat accent fills (accent `#8FD3FF`), continuous rounded corners, large numeric readouts, lowercase labels, spring micro-interactions.
 
-- **Home**: auto/manual cards, live status chips, listening-setup state, last report card, bottom glass nav.
+- **Home**: auto/manual cards, live status chips, listening-setup state, last report card, bottom nav.
 - **Manual**: module cards with sliders/chips/options, start, reset.
-- **Run**: phase title + dwell/step progress + next step, cut-out count/last event/undo, STOP, active stressors with intensity→target bars, live metrics grid, safety/capture card, events with snapshots hint, GPU host card when GPU is active, floating cut-out button lower-left; finished panel with conclusion + open/copy report.
-- **Settings**: listening setup (button mode, overlay permission, hardware trigger), objective gap detection, auto protocol, auto module options, safety limits, reduce visual effects, adb/data, about.
+- **Run**: phase title + dwell/step progress + next step, cutout count/last event/undo, STOP, active stressors with intensity→target bars, live metrics grid, safety/capture card, events with snapshots hint, GPU host card when GPU is active, floating cutout button lower-left; finished panel with conclusion + open/copy report.
+- **Settings**: listening setup (button mode, overlay permission, reset overlay position, hardware trigger), objective gap detection, auto protocol, auto module options, safety limits, reduce visual effects, adb/data, about.
 - **Report**: latest/history selector, conclusion, copy buttons with confirmation, thresholds, combinations, Compose timeline chart, event table, gaps, safety, environment, file paths.
-- **Splash**: dark system splash with the new icon, then a short in-app splash showing only the wordmark `heckler` (72 sp light). **Icon**: plain dark `#05070D` background with a single lowercase `h` in the app accent gradient (`#8FD3FF → #B9A7FF`).
+- **Splash**: only one visible splash — the Android 12+ system splash is just the plain dark background (transparent icon), then the in-app wordmark screen shows only `heckler` (72 sp light) for ~1.25 s. **Icon**: plain `#05070D` background with a single, small, flat lowercase `h` in the accent color `#8FD3FF` (no gradient, no disc, no glow).
 
-`reduce visual effects during tests` disables aurora motion and blur layers (gradient panels instead) and is recorded in the report; liquid-glass blur costs GPU and can add noise to stress measurements.
+`reduce visual effects during tests` keeps the flat theme even more minimal (dimmer card borders), flags the run in the report, and is recorded as part of the environment. The UI itself never uses color gradients or blur layers, so heckler's own GPU overhead stays low.
 
 ---
 
@@ -196,11 +196,12 @@ Device: Samsung SM-A057G (Galaxy A05s), Android 14 (SDK 34), 8 cores, 3.6 GB RAM
 - **Tap via adb + snapshot**: `tap` → `accepted`; event #1 had `preSnapshotSamples` + `postSnapshotSamples` (25 s before, 5 s after) in `report.json`.
 - **Overlay button**: overlay permission granted, `buttonMode:"overlay"`, `overlayActive:true` when heckler is in background; tap at the overlay's lower-left position logged `source:"overlay"`; immediate second tap ignored (`ignored (not running, stopping, or inside the 2.5 s lockout)`); another tap logged #2 and `undo` → `undone`, active count back to 1.
 - **Objective detection**: consent flow via settings → state `capture: {"state":"listening","listening":true,…}`, service `types=0x40000020` (specialUse|mediaProjection). With media playing: `dbfs -35.9`; paused: `gapActive:true`, `dbfs -120`; resumed: gap closed; during a run a 2645 ms gap at 4556 ms was recorded (`objective gap #1 at 4556ms lasting 2645ms`) and appeared in `report.json` → `objectiveGaps`.
-- **Auto protocol (adb-driven with simulated taps, seed 4242, cpu+memory, budget 7 min, confirm 2 hits, sham on)**: steps observed in order: baseline → memory screening 50 % → CPU screening 50 % → memory staircase 70 % (pass) → 85 % trial 1 tap → recovery 70 % → 85 % trial 2 tap → recovery (confirmation) → control check → CPU staircase 70 % trial 1 tap → recovery 50 % → trial 2 tap → recovery → control check → combo CPU 70 % + memory 85 % tap → recovery 0 % → ramp-down → finished. Result: `finishReason auto_protocol_complete`, 187 s, 186 samples; thresholds `cpu 70 % 2/2`, `memory 85 % 2/2` (reversals 1, sham taps 0), combo cut-out attributed to `combo: cpu + memory (CPU 70 % + memory 85 %)`; conclusion label `likely_cause`; PDF 2 pages with timeline chart. A previous run without taps finished as `not_reproduced` (“No cut-outs were reported at any tested level (up to 100 %) for: CPU, memory”).
+- **Auto protocol (adb-driven with simulated taps, seed 4242, cpu+memory, budget 7 min, confirm 2 hits, sham on)**: steps observed in order: baseline → memory screening 50 % → CPU screening 50 % → memory staircase 70 % (pass) → 85 % trial 1 tap → recovery 70 % → 85 % trial 2 tap → recovery (confirmation) → control check → CPU staircase 70 % trial 1 tap → recovery 50 % → trial 2 tap → recovery → control check → combo CPU 70 % + memory 85 % tap → recovery 0 % → ramp-down → finished. Result: `finishReason auto_protocol_complete`, 187 s, 186 samples; thresholds `cpu 70 % 2/2`, `memory 85 % 2/2` (reversals 1, sham taps 0), combo cutout attributed to `combo: cpu + memory (CPU 70 % + memory 85 %)`; conclusion label `likely_cause`; PDF 2 pages with timeline chart. A previous run without taps finished as `not_reproduced` (“No cutouts were reported at any tested level (up to 100 %) for: CPU, memory”).
 - **Clipboard**: tap “copy report text” on the report screen → banner `copied report text to clipboard ✓ (1521 chars) — available in any app`, toast, `state.json` → `"lastClipboardCopy":{"kind":"report text","chars":1521}`. (Android 14 does not let adb read the clipboard back, so verification is the in-app confirmation + state record.)
-- **UI-driven start**: home → “start auto session” → `running:true, mode:auto, phase baseline, buttonMode overlay, overlayActive:false` while heckler is in front (single in-app floating button); pressing HOME → `overlayActive:true` (overlay appears lower-left over the launcher); `stop` → `finished:true`.
+- **UI-driven start**: home → “start auto session” → `running:true, mode:auto, phase baseline, buttonMode overlay, overlayActive:false` while heckler is in front (single in-app floating button); pressing HOME → `overlayActive:true` (overlay appears over the launcher, at the saved position); `stop` → `finished:true`.
+- **Overlay drag + persistent position (flat redesign)**: overlay shown at `{"x":552,"y":582}` after a restart; `input swipe 717 747 260 1500 700` → log `overlay cutout button dragged to x=123 y=1300 (saved)`, `state.json` → `"overlayPosition":{"x":123,"y":1300}`; after force-stop and a cold start via the adb trampoline the overlay came back at `x=552 y=582` (the saved position at that time) and after another drag to `x=123 y=1300` a tap at its new center logged `source:"overlay"` without triggering during drags. Flat UI, single visible splash and the smaller flat `h` icon checked via screenshots.
 
-Not exercised end-to-end on the device: GPU shader load visual performance, network/system/audio stress modules in long runs, hardware volume-key trigger, Android 10–11 fallback rendering (device is Android 14), triple combinations (requires three confirmed thresholds). These are implemented but should be treated as less-verified than the paths above.
+Not exercised end-to-end on the device: GPU shader load visual performance, network/system/audio stress modules in long runs, hardware volume-key trigger, Android 10–11 rendering (device is Android 14), triple combinations (requires three confirmed thresholds). These are implemented but should be treated as less-verified than the paths above.
 
 ---
 

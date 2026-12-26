@@ -14,7 +14,7 @@ import kotlin.math.log10
 import kotlin.math.sqrt
 
 /**
- * Objective cut-out detection: captures the media output of other apps through
+ * Objective cutout detection: captures the media output of other apps through
  * MediaProjection + AudioPlaybackCapture (API 29+, user consent + RECORD_AUDIO) and detects
  * silence gaps in the captured stream on the same monotonic clock as heckler's events.
  *

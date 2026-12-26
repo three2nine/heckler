@@ -32,7 +32,7 @@ class StairState(
     var confirmedIdx: Int? = null
     var borderlineIdx: Int? = null
     var reversals: Int = 0
-    var lastDir: Int = 0 // +1 = last movement was a step up, -1 = down/recovery after a cut-out
+    var lastDir: Int = 0 // +1 = last movement was a step up, -1 = down/recovery after a cutout
     var done: Boolean = false
     var screenDone: Boolean = false
     var trialCounter: Int = 0
@@ -78,10 +78,10 @@ data class StepInfo(
  *
  *   baseline -> screening (one stressor at a time) -> staircase per stressor (up/down with
  *   recovery holds, repeats until 2..3 trials decide, sham/control steps, seeded order) ->
- *   combinations (adjacent pairs near thresholds, triples for pairs that produced a cut-out) ->
+ *   combinations (adjacent pairs near thresholds, triples for pairs that produced a cutout) ->
  *   ramp-down -> done.
  *
- * A cut-out is only ever attributed through phase isolation + the active stressor/level at event
+ * A cutout is only ever attributed through phase isolation + the active stressor/level at event
  * time + repetition. Sham taps are false positives and never attributed.
  */
 class AutoController(val cfg: AutoConfig) {
@@ -243,7 +243,7 @@ class AutoController(val cfg: AutoConfig) {
         return TickResult.None
     }
 
-    /** A cut-out tap at monotonic time [now]. Returns a new step if the controller moves on. */
+    /** A cutout tap at monotonic time [now]. Returns a new step if the controller moves on. */
     fun onTap(now: Long): TickResult {
         if (!started || finished) return TickResult.None
         val cur = current ?: return TickResult.None
@@ -268,7 +268,7 @@ class AutoController(val cfg: AutoConfig) {
                     st.log.add(TrialLog(cur.level, 0, "recovery", true))
                 }
                 lastAttribution = if (cur.stressor != null && cur.level > 0f)
-                    "${Stressors.display(cur.stressor)} recovery hold at ${cleanNumber(cur.level)}% — cut-out during recovery, logged and not counted as a trial"
+                    "${Stressors.display(cur.stressor)} recovery hold at ${cleanNumber(cur.level)}% — cutout during recovery, logged and not counted as a trial"
                 else "recovery at 0% — tap logged"
                 return TickResult.None
             }
@@ -361,7 +361,7 @@ class AutoController(val cfg: AutoConfig) {
         }
     )
 
-    /** Reverts the controller to the state right before the last accepted cut-out tap. */
+    /** Reverts the controller to the state right before the last accepted cutout tap. */
     fun undoLastTap(now: Long): TickResult {
         val snap = savedSnap ?: return TickResult.None
         savedSnap = null
@@ -556,8 +556,8 @@ class AutoController(val cfg: AutoConfig) {
                 st.log.add(TrialLog(cur.level, 1, "screen", tapped))
                 st.maxTested = maxOf(st.maxTested ?: 0f, cur.level)
                 if (tapped) {
-                    lastAttribution = "${Stressors.display(st.id)} screening at ${cleanNumber(cur.level)}% — cut-out logged; staircase will test this stressor"
-                    queue.addLast(recoveryZeroStep("recovery hold at 0% after cut-out", 6f))
+                    lastAttribution = "${Stressors.display(st.id)} screening at ${cleanNumber(cur.level)}% — cutout logged; staircase will test this stressor"
+                    queue.addLast(recoveryZeroStep("recovery hold at 0% after cutout", 6f))
                 }
             }
             StepKind.STAIR -> {
@@ -579,19 +579,19 @@ class AutoController(val cfg: AutoConfig) {
                     if (st.confirmedIdx == null || i < st.confirmedIdx!!) st.confirmedIdx = i
                     st.done = true
                     if (tapped) {
-                        lastAttribution = "${Stressors.display(st.id)} ${cleanNumber(lvl)}% — cut-out $hits/$trials, reproducible → threshold candidate"
+                        lastAttribution = "${Stressors.display(st.id)} ${cleanNumber(lvl)}% — cutout $hits/$trials, reproducible → threshold candidate"
                     }
                     queue.addLast(recoveryStep(st, i - 1, "recovery hold after confirmation", 8f))
                 } else if (tapped) {
                     if (trials < 3) {
-                        lastAttribution = "${Stressors.display(st.id)} ${cleanNumber(lvl)}% — cut-out $hits/$trials, repeating level to check reproducibility"
-                        queue.addLast(recoveryStep(st, i - 1, "recovery hold after cut-out", 7f))
+                        lastAttribution = "${Stressors.display(st.id)} ${cleanNumber(lvl)}% — cutout $hits/$trials, repeating level to check reproducibility"
+                        queue.addLast(recoveryStep(st, i - 1, "recovery hold after cutout", 7f))
                         queue.addLast(stairStep(st, i, trials + 1))
                     } else {
                         if (st.borderlineIdx == null) st.borderlineIdx = i
                         st.done = true
-                        lastAttribution = "${Stressors.display(st.id)} ${cleanNumber(lvl)}% — cut-out $hits/$trials, borderline (not reproducible)"
-                        queue.addLast(recoveryStep(st, i - 1, "recovery hold after cut-out", 7f))
+                        lastAttribution = "${Stressors.display(st.id)} ${cleanNumber(lvl)}% — cutout $hits/$trials, borderline (not reproducible)"
+                        queue.addLast(recoveryStep(st, i - 1, "recovery hold after cutout", 7f))
                     }
                 } else {
                     if (hits == 0) {
@@ -603,7 +603,7 @@ class AutoController(val cfg: AutoConfig) {
                             st.idx = i + 1
                         }
                     } else {
-                        // passed a repeat after earlier cut-out(s)
+                        // passed a repeat after earlier cutout(s)
                         if (trials >= 3) {
                             if (st.borderlineIdx == null) st.borderlineIdx = i
                             st.done = true
@@ -636,8 +636,8 @@ class AutoController(val cfg: AutoConfig) {
                 )
                 if (tapped) {
                     val lv = cur.combo.indices.joinToString(" + ") { "${Stressors.display(cur.combo[it])} ${cleanNumber(cur.comboLevels[it])}%" }
-                    lastAttribution = "${cur.comboLabel} ($lv) — cut-out attributed to the combination"
-                    queue.addLast(recoveryZeroStep("recovery hold at 0% after combo cut-out", 6f))
+                    lastAttribution = "${cur.comboLabel} ($lv) — cutout attributed to the combination"
+                    queue.addLast(recoveryZeroStep("recovery hold at 0% after combo cutout", 6f))
                     if (cur.combo.size == 2) addTripleIfPossible(cur)
                 }
             }
@@ -783,10 +783,10 @@ class AutoController(val cfg: AutoConfig) {
         val conf = confIdx?.let { levels[it] }
         val bord = bordIdx?.let { levels[it] }
         val outcome = when {
-            confIdx != null -> "reproducible at ${cleanNumber(levels[confIdx])}% (${st.hits[confIdx]}/${st.trials[confIdx]} cut-outs)"
-            bordIdx != null -> "borderline at ${cleanNumber(levels[bordIdx])}% (${st.hits[bordIdx]}/${st.trials[bordIdx]} cut-outs, not reproducible)"
+            confIdx != null -> "reproducible at ${cleanNumber(levels[confIdx])}% (${st.hits[confIdx]}/${st.trials[confIdx]} cutouts)"
+            bordIdx != null -> "borderline at ${cleanNumber(levels[bordIdx])}% (${st.hits[bordIdx]}/${st.trials[bordIdx]} cutouts, not reproducible)"
             st.maxTested != null -> "not reproduced up to ${cleanNumber(st.maxTested!!)}%"
-            st.screenTaps > 0 -> "cut-out during screening; staircase not concluded"
+            st.screenTaps > 0 -> "cutout during screening; staircase not concluded"
             else -> "not tested"
         }
         StressorThreshold(
@@ -847,7 +847,7 @@ class AutoController(val cfg: AutoConfig) {
                 headline = "likely cause identified"
                 val sb = StringBuilder()
                 if (confirmed.isNotEmpty()) {
-                    sb.append("Reproducible cut-outs under single stressors: ")
+                    sb.append("Reproducible cutouts under single stressors: ")
                     sb.append(confirmed.joinToString("; ") { "${Stressors.display(it.stressor)} at ${cleanNumber(it.confirmedLevel!!)}% (${it.outcome})" })
                     sb.append(". ")
                 }
@@ -868,7 +868,7 @@ class AutoController(val cfg: AutoConfig) {
                 headline = "not conclusively reproduced"
                 val sb = StringBuilder()
                 if (borderline.isNotEmpty()) {
-                    sb.append("No stressor produced the required repeated cut-outs (${cfg.confirmHits} hits at one level). Borderline observations: ")
+                    sb.append("No stressor produced the required repeated cutouts (${cfg.confirmHits} hits at one level). Borderline observations: ")
                     sb.append(borderline.joinToString("; ") { "${Stressors.display(it.stressor)} at ${cleanNumber(it.borderlineLevel!!)}% (${it.outcome})" })
                     sb.append(". ")
                 }
@@ -885,9 +885,9 @@ class AutoController(val cfg: AutoConfig) {
                 val maxLv = th.mapNotNull { it.maxLevelTested }.maxOrNull()
                 val tested = th.filter { it.tested }.joinToString(", ") { Stressors.display(it.stressor) }
                 text = if (th.none { it.tested }) {
-                    "No cut-outs were reported and no staircase was completed."
+                    "No cutouts were reported and no staircase was completed."
                 } else {
-                    "No cut-outs were reported at any tested level${maxLv?.let { " (up to ${cleanNumber(it)}%)" } ?: ""} for: $tested. The issue was not reproduced at the maximum safe levels tested."
+                    "No cutouts were reported at any tested level${maxLv?.let { " (up to ${cleanNumber(it)}%)" } ?: ""} for: $tested. The issue was not reproduced at the maximum safe levels tested."
                 }
             }
         }

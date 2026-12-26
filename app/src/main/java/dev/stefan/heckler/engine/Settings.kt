@@ -12,7 +12,10 @@ data class AppSettings(
     val autoOptions: AutoOptions = AutoOptions(),
     val safety: SafetyLimits = SafetyLimits(),
     val listening: ListeningConfig = ListeningConfig(),
-    val reduceEffects: Boolean = false
+    val reduceEffects: Boolean = false,
+    /** Last dragged position of the floating overlay cutout button (screen px, -1 = default lower-left). */
+    val overlayX: Int = -1,
+    val overlayY: Int = -1
 )
 
 fun defaultManualConfigs(): Map<String, ManualModuleConfig> = mapOf(
@@ -140,6 +143,8 @@ object SettingsStore {
                 .put("audioCapture", s.listening.audioCapture)
         )
         o.put("reduceEffects", s.reduceEffects)
+        o.put("overlayX", s.overlayX)
+        o.put("overlayY", s.overlayY)
         return o
     }
 
@@ -213,7 +218,9 @@ object SettingsStore {
             autoOptions = autoOptions,
             safety = safety,
             listening = listening,
-            reduceEffects = o.optBoolean("reduceEffects", defaults.reduceEffects)
+            reduceEffects = o.optBoolean("reduceEffects", defaults.reduceEffects),
+            overlayX = o.optInt("overlayX", -1),
+            overlayY = o.optInt("overlayY", -1)
         )
     }
 }

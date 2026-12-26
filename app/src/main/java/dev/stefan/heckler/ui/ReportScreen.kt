@@ -29,7 +29,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -189,7 +188,7 @@ fun ReportScreen(
                                 when {
                                     conf != null -> "threshold ${cleanNumber(conf.toFloat())}%"
                                     bord != null -> "borderline ${cleanNumber(bord.toFloat())}%"
-                                    else -> "no cut-out"
+                                    else -> "no cutout"
                                 }, tagColor
                             )
                         }
@@ -233,7 +232,7 @@ fun ReportScreen(
                         StatusDot(if (c.optBoolean("cutOut")) Hk.Danger else Hk.Good, Modifier.padding(top = 5.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "$label → ${if (c.optBoolean("cutOut")) "cut-out (attributed to the combination)" else "no cut-out"}",
+                            "$label → ${if (c.optBoolean("cutOut")) "cutout (attributed to the combination)" else "no cutout"}",
                             color = Hk.InkDim, fontSize = 12.5.sp, lineHeight = 18.sp
                         )
                     }
@@ -245,7 +244,7 @@ fun ReportScreen(
         Spacer(Modifier.height(12.dp))
         GlassCard(tint = Hk.Accent2, contentPadding = PaddingValues(16.dp)) {
             Text("timeline", color = Hk.Ink, fontSize = 17.sp, fontWeight = FontWeight.Medium)
-            Text("stress intensities vs cut-outs vs objective gaps vs thermal throttling", color = Hk.InkFaint, fontSize = 11.5.sp)
+            Text("stress intensities vs cutouts vs objective gaps vs thermal throttling", color = Hk.InkFaint, fontSize = 11.5.sp)
             Spacer(Modifier.height(10.dp))
             val events = (0 until (report.optJSONArray("events")?.length() ?: 0)).mapNotNull { report.optJSONArray("events")?.optJSONObject(it) }.filter { !it.optBoolean("undone") }
             val gaps = (0 until (report.optJSONArray("objectiveGaps")?.length() ?: 0)).mapNotNull { report.optJSONArray("objectiveGaps")?.optJSONObject(it) }
@@ -256,7 +255,7 @@ fun ReportScreen(
         Spacer(Modifier.height(12.dp))
         GlassCard(tint = Hk.Accent, contentPadding = PaddingValues(16.dp)) {
             val events = (0 until (report.optJSONArray("events")?.length() ?: 0)).mapNotNull { report.optJSONArray("events")?.optJSONObject(it) }.filter { !it.optBoolean("undone") }
-            Text("cut-out events (${events.size})", color = Hk.Ink, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+            Text("cutout events (${events.size})", color = Hk.Ink, fontSize = 17.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(8.dp))
             if (events.isEmpty()) Text("none", color = Hk.InkDim, fontSize = 12.5.sp)
             events.forEach { e ->
@@ -397,7 +396,7 @@ private fun TimelineChart(samples: List<ChartSample>, events: List<JSONObject>, 
                     val x2 = w * (g.optLong("tEndMs").toFloat() / dur).coerceIn(0f, 1f)
                     drawLine(Hk.Warn, Offset(x1, 5.dp.toPx()), Offset(x2.coerceAtLeast(x1 + 3f), 5.dp.toPx()), strokeWidth = 3.dp.toPx())
                 }
-                // cut-out markers
+                // cutout markers
                 for (e in events) {
                     val x = w * (e.optLong("tMs").toFloat() / dur).coerceIn(0f, 1f)
                     drawLine(Hk.Danger, Offset(x, 0f), Offset(x, h), strokeWidth = 1.4.dp.toPx())
@@ -426,7 +425,7 @@ private fun TimelineChart(samples: List<ChartSample>, events: List<JSONObject>, 
                     Text(Stressors.display(id), color = Hk.InkDim, fontSize = 10.5.sp)
                 }
             }
-            Text("▮ cut-out", color = Hk.Danger, fontSize = 10.5.sp)
+            Text("▮ cutout", color = Hk.Danger, fontSize = 10.5.sp)
             Text("▬ gap", color = Hk.Warn, fontSize = 10.5.sp)
             Text("▮ thermal ≥ moderate", color = Hk.Warn.copy(alpha = 0.75f), fontSize = 10.5.sp)
         }

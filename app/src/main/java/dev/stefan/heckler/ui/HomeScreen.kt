@@ -59,7 +59,7 @@ fun HomeScreen(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("heckler", color = Hk.Ink, fontSize = 48.sp, fontWeight = FontWeight.Light, letterSpacing = (-1.2).sp)
-                Text("audio cut-out stress lab", color = Hk.InkDim, fontSize = 13.sp, letterSpacing = 0.8.sp)
+                Text("audio cutout stress lab", color = Hk.InkDim, fontSize = 13.sp, letterSpacing = 0.8.sp)
             }
             WaveMark(Modifier.size(68.dp))
         }
@@ -105,7 +105,7 @@ fun HomeScreen(
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                "Listen to the target audio app and tap cut-out whenever the sound breaks. heckler screens one stressor at a time, walks an up/down staircase with recovery holds, repeats borderline levels, mixes in control steps and tests combinations — then writes a threshold report.",
+                "Listen to the target audio app and tap cutout whenever the sound breaks. heckler screens one stressor at a time, walks an up/down staircase with recovery holds, repeats borderline levels, mixes in control steps and tests combinations — then writes a threshold report.",
                 color = Hk.InkDim, fontSize = 13.sp, lineHeight = 19.sp
             )
             Spacer(Modifier.height(12.dp))
@@ -157,7 +157,7 @@ fun HomeScreen(
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                "Drive any combination of stressors yourself: intensity, ramp, duration and module options. Good for reproducing one specific suspicion with the big cut-out button, snapshots, telemetry and watchdogs.",
+                "Drive any combination of stressors yourself: intensity, ramp, duration and module options. Good for reproducing one specific suspicion with the big cutout button, snapshots, telemetry and watchdogs.",
                 color = Hk.InkDim, fontSize = 13.sp, lineHeight = 19.sp
             )
             Spacer(Modifier.height(10.dp))
@@ -217,12 +217,12 @@ private fun ButtonModeRow(mode: String, overlayGranted: Boolean, onGrantOverlay:
         Column(Modifier.weight(1f)) {
             if (mode == "overlay") {
                 Text(
-                    if (overlayGranted) "cut-out button: floating overlay over the target audio app"
+                    if (overlayGranted) "cutout button: floating overlay over the target audio app"
                     else "floating overlay not granted yet — auto falls back to heckler foreground mode",
                     color = Hk.InkDim, fontSize = 12.sp, lineHeight = 16.sp
                 )
             } else {
-                Text("cut-out button: heckler in foreground, audio app playing in background", color = Hk.InkDim, fontSize = 12.sp, lineHeight = 16.sp)
+                Text("cutout button: heckler in foreground, audio app playing in background", color = Hk.InkDim, fontSize = 12.sp, lineHeight = 16.sp)
             }
         }
         if (!overlayGranted) {

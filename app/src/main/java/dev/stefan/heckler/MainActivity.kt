@@ -48,14 +48,14 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Optional hardware trigger: volume up/down while heckler is in the foreground (and the
-     * hardware trigger setting is on) logs a cut-out. Screen-off volume keys are not intercepted.
+     * hardware trigger setting is on) logs a cutout. Screen-off volume keys are not intercepted.
      */
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if ((keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) && event != null && event.repeatCount == 0) {
             val s = SettingsStore.current
             if (s.listening.hardwareTrigger && Engine.isRunning && Engine.ui.value.buttonMode == "foreground") {
                 val ok = Engine.registerTap("hardware_volume_key")
-                Toast.makeText(this, if (ok) "heckler: cut-out logged (volume key)" else "heckler: cut-out ignored (lockout)", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, if (ok) "heckler: cutout logged (volume key)" else "heckler: cutout ignored (lockout)", Toast.LENGTH_SHORT).show()
                 return true
             }
         }

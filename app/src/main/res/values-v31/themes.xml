@@ -8,9 +8,11 @@
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
         <item name="android:enforceNavigationBarContrast">false</item>
         <item name="android:windowActivityTransitions">true</item>
-        <!-- dark system splash behind the new lowercase-h icon (Android 12+) -->
+        <!-- single visible splash: system splash is only the dark background (blank icon),
+             then heckler's own wordmark splash appears -->
         <item name="android:windowSplashScreenBackground">#05070D</item>
-        <item name="android:windowSplashScreenAnimationDuration">200</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_blank</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
     </style>
 
     <style name="Theme.Heckler.Transparent" parent="@android:style/Theme.Translucent.NoTitleBar">

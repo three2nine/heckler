@@ -1,22 +1,13 @@
 package dev.stefan.heckler.ui
 
-import android.os.Build
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -36,22 +27,15 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -62,9 +46,15 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.stefan.heckler.engine.SettingsStore
 
-/** Design tokens for heckler's liquid-glass look (dark-first). */
+/**
+ * Design tokens for heckler's flat liquid-glass look (dark-first, no color gradients):
+ * flat dark background, flat translucent navy cards, flat accent fills and hairline borders.
+ */
 object Hk {
     val Bg = Color(0xFF05070D)
+    val Card = Color(0xFF0E1628)
+    val Tile = Color(0xFF152034)
+    val Control = Color(0xFF1A2539)
     val Ink = Color(0xFFF4F8FF)
     val InkDim = Color(0xB3E6EEFF)
     val InkFaint = Color(0x80E6EEFF)
@@ -72,10 +62,10 @@ object Hk {
     val Accent2 = Color(0xFFB9A7FF)
     val Good = Color(0xFF7EE2B8)
     val Warn = Color(0xFFFFC27A)
-    val Danger = Color(0xFFFF6B7A)
+    val Danger = Color(0xFFE5485C)
+    val DangerText = Color(0xFFFF8D9A)
     val DarkText = Color(0xFF071120)
     val CardShape = RoundedCornerShape(28.dp)
-    val SmallShape = RoundedCornerShape(18.dp)
     val Sans = FontFamily.SansSerif
 }
 
@@ -85,61 +75,16 @@ fun rememberReduceEffects(): Boolean {
     return s.reduceEffects
 }
 
-/** Soft aurora / mesh background. Blob motion is disabled when effects are reduced. */
+/** Flat dark app background — no gradient, no animated mesh. */
 @Composable
-fun AuroraBackground(modifier: Modifier = Modifier, animated: Boolean = true) {
-    val reduce = rememberReduceEffects()
-    val move = animated && !reduce
-    val transition = rememberInfiniteTransition(label = "aurora")
-    val phase by transition.animateFloat(
-        initialValue = 0f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(16000), RepeatMode.Reverse), label = "phase"
-    )
-    val p = if (move) phase else 0.5f
-    Canvas(modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-        drawRect(Brush.verticalGradient(listOf(Color(0xFF070B16), Color(0xFF05070D), Color(0xFF0A0918))))
-        blob(Offset(w * (0.10f + 0.08f * p), h * (0.08f + 0.03f * p)), w * 0.85f, Hk.Aurora0.copy(alpha = 0.50f))
-        blob(Offset(w * (0.98f - 0.06f * p), h * (0.20f + 0.04f * p)), w * 0.70f, Hk.Aurora1.copy(alpha = 0.40f))
-        blob(Offset(w * (0.05f + 0.05f * p), h * (0.52f - 0.03f * p)), w * 0.72f, Hk.Aurora2.copy(alpha = 0.26f))
-        blob(Offset(w * (0.95f - 0.07f * p), h * (0.72f + 0.03f * p)), w * 0.78f, Hk.Aurora3.copy(alpha = 0.28f))
-        blob(Offset(w * (0.40f + 0.10f * p), h * 1.02f), w * 0.85f, Hk.Aurora4.copy(alpha = 0.30f))
-    }
-}
-
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.blob(center: Offset, radius: Float, color: Color) {
-    drawRect(
-        brush = Brush.radialGradient(colors = listOf(color, color.copy(alpha = 0f)), center = center, radius = radius),
-        topLeft = Offset(center.x - radius, center.y - radius),
-        size = Size(radius * 2f, radius * 2f)
-    )
-}
-
-private val Hk.Aurora0 get() = Color(0xFF3B56F0)
-private val Hk.Aurora1 get() = Color(0xFF8B3DF5)
-private val Hk.Aurora2 get() = Color(0xFF1FA8E8)
-private val Hk.Aurora3 get() = Color(0xFFE0459A)
-private val Hk.Aurora4 get() = Color(0xFF11A894)
-
-/** Static aurora used as the blurred backdrop layer inside glass cards (cache-friendly: never animates). */
-@Composable
-fun StaticAuroraBackdrop(modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        drawRect(Brush.verticalGradient(listOf(Color(0xFF0B1226), Color(0xFF090D1C))))
-        blob(Offset(w * 0.12f, h * 0.10f), w * 0.95f, Hk.Aurora0.copy(alpha = 0.62f))
-        blob(Offset(w * 0.98f, h * 0.25f), w * 0.8f, Hk.Aurora1.copy(alpha = 0.5f))
-        blob(Offset(w * 0.05f, h * 0.85f), w * 0.85f, Hk.Aurora2.copy(alpha = 0.34f))
-        blob(Offset(w * 0.9f, h * 0.95f), w * 0.8f, Hk.Aurora3.copy(alpha = 0.36f))
-    }
+fun AppBackground(modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxSize().background(Hk.Bg))
 }
 
 /**
- * Reusable frosted glass card: translucent frosted layer over a blurred aurora backdrop
- * (RenderEffect blur via Modifier.blur on API 31+), specular sheen, hairline gradient border.
- * Falls back to translucent gradient panels on older APIs or when reduce-effects is on.
+ * Reusable flat glass card: solid translucent navy panel with a hairline border tinted by
+ * [tint]. No color gradients, no blur layer. With reduce-effects on, the card stays fully flat
+ * (identical geometry, slightly dimmer border) so GPU work stays minimal during runs.
  */
 @Composable
 fun GlassCard(
@@ -150,46 +95,15 @@ fun GlassCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val reduce = rememberReduceEffects()
-    val useBlur = Build.VERSION.SDK_INT >= 31 && !reduce
     val shape = RoundedCornerShape(corner)
-    val borderBrush = remember {
-        Brush.linearGradient(
-            0f to Color.White.copy(alpha = 0.42f),
-            0.35f to Color.White.copy(alpha = 0.08f),
-            0.7f to Color.White.copy(alpha = 0.10f),
-            1f to Color.White.copy(alpha = 0.26f)
-        )
+    val borderColor = if (tint == Color.White) {
+        Color.White.copy(alpha = if (reduce) 0.10f else 0.16f)
+    } else {
+        tint.copy(alpha = if (reduce) 0.26f else 0.38f)
     }
-    Box(modifier.fillMaxWidth().clip(shape)) {
-        if (useBlur) {
-            // Cached blur layer: the backdrop is static, only the layer is blurred once per size change.
-            Box(Modifier.matchParentSize().blur(28.dp, BlurredEdgeTreatment.Unbounded)) {
-                StaticAuroraBackdrop(Modifier.matchParentSize())
-            }
-        }
-        Box(
-            Modifier.matchParentSize().background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color(0xFF16203A).copy(alpha = if (useBlur) 0.44f else 0.78f),
-                        Color(0xFF0B1122).copy(alpha = if (useBlur) 0.58f else 0.86f)
-                    )
-                )
-            )
-        )
-        // top specular sheen and soft tint
-        Box(
-            Modifier.matchParentSize().background(
-                Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = 0.11f),
-                    0.18f to Color.Transparent,
-                    0.85f to tint.copy(alpha = 0.02f),
-                    1f to Color.White.copy(alpha = 0.03f)
-                )
-            )
-        )
+    Box(modifier.fillMaxWidth().clip(shape).background(Hk.Card)) {
         Column(Modifier.fillMaxWidth().padding(contentPadding), content = content)
-        Box(Modifier.matchParentSize().border(1.dp, borderBrush, shape))
+        Box(Modifier.matchParentSize().border(1.dp, borderColor, shape))
     }
 }
 
@@ -204,34 +118,30 @@ fun GlassButton(
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(50)
-    val bg: Brush
-    val fg: Color
-    when {
-        danger -> {
-            bg = Brush.linearGradient(listOf(Color(0xFFFF7A88), Color(0xFFE1475C)))
-            fg = Color.White
-        }
-        primary -> {
-            bg = Brush.linearGradient(listOf(Hk.Accent, Hk.Accent2))
-            fg = Hk.DarkText
-        }
-        else -> {
-            bg = Brush.linearGradient(listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.07f)))
-            fg = Hk.Ink
-        }
+    val bg: Color = when {
+        !enabled -> Color(0xFF141C2C)
+        danger -> Hk.Danger
+        primary -> Hk.Accent
+        else -> Hk.Control
+    }
+    val fg: Color = when {
+        !enabled -> Hk.InkFaint
+        danger -> Color.White
+        primary -> Hk.DarkText
+        else -> Hk.Ink
     }
     Box(
         modifier
             .clip(shape)
-            .background(if (enabled) bg else Brush.linearGradient(listOf(Color.White.copy(alpha = 0.07f), Color.White.copy(alpha = 0.04f))))
-            .border(1.dp, Color.White.copy(alpha = if (enabled) 0.28f else 0.10f), shape)
+            .background(bg)
+            .border(1.dp, Color.White.copy(alpha = if (enabled) 0.20f else 0.07f), shape)
             .clickable(enabled = enabled) { onClick() }
             .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = if (compact) 8.dp else 15.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
-            color = if (enabled) fg else Hk.InkFaint,
+            color = fg,
             fontSize = if (compact) 13.sp else 15.sp,
             fontWeight = FontWeight.Medium,
             fontFamily = Hk.Sans,
@@ -250,21 +160,26 @@ fun Chip(
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(50)
-    val bg = if (selected) Brush.linearGradient(listOf(Hk.Accent.copy(alpha = 0.9f), Hk.Accent2.copy(alpha = 0.85f))) else Brush.linearGradient(listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.05f)))
     Box(
         modifier
             .clip(shape)
-            .background(bg)
-            .border(1.dp, if (selected) Color.White.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.18f), shape)
+            .background(if (selected) Hk.Accent else Hk.Control)
+            .border(1.dp, Color.White.copy(alpha = if (selected) 0.30f else 0.14f), shape)
             .clickable { onClick() }
             .padding(horizontal = 13.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(text, color = if (selected) Hk.DarkText else Hk.InkDim, fontSize = 12.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
+        Text(
+            text,
+            color = if (selected) Hk.DarkText else Hk.InkDim,
+            fontSize = 12.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1
+        )
     }
 }
 
-/** Small static tag/label, not clickable. */
+/** Small static tag/label, not clickable (flat translucent tint). */
 @Composable
 fun Tag(text: String, color: Color = Hk.InkDim, modifier: Modifier = Modifier) {
     Box(
@@ -278,16 +193,16 @@ fun Tag(text: String, color: Color = Hk.InkDim, modifier: Modifier = Modifier) {
 @Composable
 fun GlassSwitch(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     val thumbOffset by animateDpAsState(if (checked) 22.dp else 2.dp, animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f), label = "switch")
-    val bg by animateColorAsState(if (checked) Hk.Accent.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.12f), label = "switchbg")
+    val bg by animateColorAsState(if (checked) Hk.Accent else Color(0xFF1F2A3E), label = "switchbg")
     Box(
         modifier.width(52.dp).height(32.dp).clip(RoundedCornerShape(50)).background(bg)
-            .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(50))
+            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
             .clickable { onChange(!checked) }
             .semantics { contentDescription = if (checked) "on" else "off" }
     ) {
         Box(
-            Modifier.padding(start = 0.dp).offsetX(thumbOffset).align(Alignment.CenterStart)
-                .size(28.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.95f))
+            Modifier.offsetX(thumbOffset).align(Alignment.CenterStart)
+                .size(28.dp).clip(CircleShape).background(if (checked) Hk.DarkText else Color.White.copy(alpha = 0.95f))
         )
     }
 }
@@ -333,8 +248,8 @@ fun SliderRow(
 @Composable
 fun MetricTile(label: String, value: String, sub: String = "", modifier: Modifier = Modifier, accent: Color = Hk.Ink) {
     Column(
-        modifier.clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = 0.05f))
-            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(18.dp)).padding(12.dp)
+        modifier.clip(RoundedCornerShape(18.dp)).background(Hk.Tile)
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp)).padding(12.dp)
     ) {
         Text(label, color = Hk.InkFaint, fontSize = 11.sp, letterSpacing = 0.3.sp, maxLines = 1)
         Spacer(Modifier.height(3.dp))
@@ -346,11 +261,12 @@ fun MetricTile(label: String, value: String, sub: String = "", modifier: Modifie
     }
 }
 
+/** Flat progress bar (solid accent fill on a dark track). */
 @Composable
-fun ThinProgress(progress: Float, modifier: Modifier = Modifier, brush: Brush = Brush.horizontalGradient(listOf(Hk.Accent, Hk.Accent2))) {
+fun ThinProgress(progress: Float, modifier: Modifier = Modifier, color: Color = Hk.Accent) {
     val p = progress.coerceIn(0f, 1f)
-    Box(modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.10f))) {
-        Box(Modifier.fillMaxWidth(p).height(6.dp).clip(RoundedCornerShape(50)).background(brush))
+    Box(modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)).background(Color(0xFF1B2538))) {
+        Box(Modifier.fillMaxWidth(p).height(6.dp).clip(RoundedCornerShape(50)).background(color))
     }
 }
 
@@ -364,8 +280,8 @@ fun ScreenHeader(title: String, subtitle: String = "", onBack: (() -> Unit)? = n
     Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         if (onBack != null) {
             Box(
-                Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.10f))
-                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape).clickable { onBack() },
+                Modifier.size(40.dp).clip(CircleShape).background(Hk.Control)
+                    .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape).clickable { onBack() },
                 contentAlignment = Alignment.Center
             ) {
                 Text("‹", color = Hk.Ink, fontSize = 24.sp, fontWeight = FontWeight.Light)
@@ -382,7 +298,7 @@ fun ScreenHeader(title: String, subtitle: String = "", onBack: (() -> Unit)? = n
     }
 }
 
-/** Small line-art circular accent used on the home hero. */
+/** Small flat line-art waveform mark used on the home hero. */
 @Composable
 fun WaveMark(modifier: Modifier = Modifier, color: Color = Hk.Accent) {
     Canvas(modifier) {
@@ -390,8 +306,8 @@ fun WaveMark(modifier: Modifier = Modifier, color: Color = Hk.Accent) {
         val h = size.height
         val cx = w / 2f
         val cy = h / 2f
-        drawCircle(Color.White.copy(alpha = 0.08f), radius = w * 0.46f)
-        drawCircle(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.7f), Color.White.copy(alpha = 0.15f))), radius = w * 0.46f, style = Stroke(1.5.dp.toPx()))
+        drawCircle(Hk.Tile, radius = w * 0.46f)
+        drawCircle(Color.White.copy(alpha = 0.30f), radius = w * 0.46f, style = Stroke(1.5.dp.toPx()))
         val bars = floatArrayOf(0.24f, 0.5f, 0.86f, 0.0f, 0.56f, 0.3f)
         val bw = w * 0.05f
         val gap = w * 0.035f

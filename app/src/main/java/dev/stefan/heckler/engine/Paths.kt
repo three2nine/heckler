@@ -12,7 +12,7 @@ import java.util.Locale
  *   /sdcard/Android/data/dev.stefan.heckler/files/
  *     state.json          live state, rewritten ~1x/s during a run (and kept after finish)
  *     telemetry.jsonl     raw telemetry, one JSON object per line
- *     events.jsonl        cut-out events incl. pre/post snapshots (rewritten when snapshots complete)
+ *     events.jsonl        cutout events incl. pre/post snapshots (rewritten when snapshots complete)
  *     report.json / .pdf / .txt / telemetry.csv / events.csv / thresholds.csv
  *     runs/<runId>/       immutable copy of every artifact of a finished run
  *     stress_io/          heckler's dedicated storage-io scratch directory (cleared after runs)

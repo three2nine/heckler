@@ -126,6 +126,8 @@ object Engine {
     private var pendingStopReason = ""
     private var lockedUntilMono = 0L
     private var overlayActive = false
+    private var overlayX = -1
+    private var overlayY = -1
     @Volatile private var appInForeground = false
     private var lastAttributionText = ""
     private var lastDurationAutoMs = 0L
@@ -690,7 +692,7 @@ object Engine {
     // Cut-out events
     // ---------------------------------------------------------------------------------------
 
-    /** Registers a cut-out tap. Returns false when not running or still in the 2.5 s lockout. */
+    /** Registers a cutout tap. Returns false when not running or still in the 2.5 s lockout. */
     fun registerTap(source: String): Boolean {
         val now = SystemClock.elapsedRealtime()
         synchronized(lock) {
@@ -778,7 +780,7 @@ object Engine {
                 ev.attribution = manualAttributionTextLocked()
             }
             lastAttributionText = ev.attribution
-            Log.i(TAG, "cut-out #${ev.id} [$source] t=${tMs}ms phase='${ev.phaseText}' -> ${ev.attribution}")
+            Log.i(TAG, "cutout #${ev.id} [$source] t=${tMs}ms phase='${ev.phaseText}' -> ${ev.attribution}")
             writeEventsFile()
             writeStateFile(now)
             publishUi(now)
@@ -807,8 +809,8 @@ object Engine {
                 ev.note = "undone by user"
                 ev.attribution = ev.attribution + " [undone]"
             }
-            lastAttributionText = "last cut-out undone"
-            Log.i(TAG, "cut-out #${ev.id} undone by user")
+            lastAttributionText = "last cutout undone"
+            Log.i(TAG, "cutout #${ev.id} undone by user")
             writeEventsFile()
             writeStateFile(now)
             publishUi(now)
@@ -818,9 +820,9 @@ object Engine {
 
     private fun manualAttributionTextLocked(): String {
         val active = intensities.filter { it.value > 1f }
-        if (active.isEmpty()) return "manual session — cut-out with no stressor active (baseline / false positive)"
+        if (active.isEmpty()) return "manual session — cutout with no stressor active (baseline / false positive)"
         val list = active.entries.joinToString(", ") { "${Stressors.display(it.key)} ${cleanNumber(it.value)}%" }
-        val line = "manual session — cut-out at $list (observed intensities; manual mode does not isolate a single stressor)"
+        val line = "manual session — cutout at $list (observed intensities; manual mode does not isolate a single stressor)"
         manualAttribution.add("${formatElapsed(((SystemClock.elapsedRealtime() - runStartMono) / 1000).toInt())} — $line")
         return line
     }
@@ -1053,6 +1055,7 @@ object Engine {
         o.put("combosSkippedReason", c?.combosSkippedReason ?: "")
         o.put("buttonMode", effectiveButtonMode)
         o.put("overlayActive", overlayActive)
+        o.put("overlayPosition", if (overlayX >= 0 && overlayY >= 0) JSONObject().put("x", overlayX).put("y", overlayY) else JSONObject.NULL)
         o.put("step", JSONObject().put("kind", step?.kind?.name?.lowercase() ?: JSONObject.NULL).put("stressor", step?.stressor ?: JSONObject.NULL).put("levelIdx", step?.levelIdx ?: -1).put("level", step?.level ?: 0f).put("trialNo", step?.trialNo ?: 0))
         o.put("cpuWorkers", modules[Stressors.CPU]?.workerCount ?: 0)
         o.put("moduleDetails", JSONObject().also { j ->
@@ -1113,7 +1116,7 @@ object Engine {
 
     fun thresholdsForAdb(): String = synchronized(lock) { thresholdsJson(autoController).toString() }
 
-    /** Recent cut-out events without the heavy snapshots (snapshots stay in events.jsonl / report.json). */
+    /** Recent cutout events without the heavy snapshots (snapshots stay in events.jsonl / report.json). */
     fun eventsForAdb(): String = synchronized(lock) {
         val arr = JSONArray()
         for (e in events) {
@@ -1170,6 +1173,14 @@ object Engine {
         val now = SystemClock.elapsedRealtime()
         synchronized(lock) {
             if (running) publishUi(now) else if (!::appCtx.isInitialized) return
+        }
+    }
+
+    /** Last reported position of the floating overlay cutout button (persisted by the service in settings). */
+    fun noteOverlayPosition(x: Int, y: Int) {
+        synchronized(lock) {
+            overlayX = x
+            overlayY = y
         }
     }
 

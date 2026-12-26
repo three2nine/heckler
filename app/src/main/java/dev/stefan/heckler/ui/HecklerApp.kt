@@ -47,7 +47,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -228,7 +227,7 @@ fun HecklerApp() {
     }
 
     Box(Modifier.fillMaxSize().background(Hk.Bg)) {
-        AuroraBackground(Modifier.fillMaxSize())
+        AppBackground(Modifier.fillMaxSize())
         when (screen) {
             "home" -> HomeScreen(
                 ui = ui, reportJson = reportJson, overlayGranted = overlayGranted,
@@ -273,7 +272,7 @@ fun HecklerApp() {
 @Composable
 private fun SplashOverlay() {
     Box(Modifier.fillMaxSize().background(Hk.Bg)) {
-        AuroraBackground(Modifier.fillMaxSize())
+        AppBackground(Modifier.fillMaxSize())
         // splash shows the wordmark only — no logo, no tagline
         Text(
             "heckler",
@@ -291,25 +290,7 @@ private fun SplashOverlay() {
 private fun BottomBar(current: String, modifier: Modifier = Modifier, onSelect: (String) -> Unit) {
     val items = listOf("home" to "home", "manual" to "manual", "report" to "report", "settings" to "settings")
     val shape = RoundedCornerShape(50)
-    val reduce = rememberReduceEffects()
-    val useBlur = Build.VERSION.SDK_INT >= 31 && !reduce
-    Box(modifier.fillMaxWidth().clip(shape)) {
-        // frosted bar: blurred backdrop + dark scrim so scrolling content never bleeds through
-        if (useBlur) {
-            Box(Modifier.matchParentSize().blur(24.dp, BlurredEdgeTreatment.Unbounded)) {
-                StaticAuroraBackdrop(Modifier.matchParentSize())
-            }
-        }
-        Box(
-            Modifier.matchParentSize().background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color(0xFF141E36).copy(alpha = if (useBlur) 0.94f else 0.97f),
-                        Color(0xFF070C18).copy(alpha = if (useBlur) 0.95f else 0.98f)
-                    )
-                )
-            )
-        )
+    Box(modifier.fillMaxWidth().clip(shape).background(Hk.Card).border(1.dp, Color.White.copy(alpha = 0.16f), shape)) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -319,7 +300,7 @@ private fun BottomBar(current: String, modifier: Modifier = Modifier, onSelect: 
                 val selected = current == key
                 Column(
                     Modifier.weight(1f).clip(RoundedCornerShape(50))
-                        .background(if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+                        .background(if (selected) Hk.Control else Color.Transparent)
                         .clickable { onSelect(key) }
                         .padding(vertical = 9.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -333,6 +314,5 @@ private fun BottomBar(current: String, modifier: Modifier = Modifier, onSelect: 
                 }
             }
         }
-        Box(Modifier.matchParentSize().border(1.dp, Color.White.copy(alpha = 0.28f), shape))
     }
 }
