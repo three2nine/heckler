@@ -112,6 +112,10 @@ adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd 
 adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd keep_awake_on  # wake screen + hold screen wake lock (off: keep_awake_off)
 adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd stop    # smooth stop + report
 adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd capture_stop
+
+# enable objective gap capture via adb without touching the phone UI:
+adb shell appops set dev.stefan.heckler PROJECT_MEDIA allow
+adb shell am start -n dev.stefan.heckler/.AdbStartActivity --es cmd capture_on
 ```
 
 Extras: `modules` (comma list of `cpu,memory,storage,system,audio,network,gpu`), per-stressor intensity extras (`--ei cpu 60`, `--ef memory 45.5`), `ramp` (s), `duration` (s, 0 = hold), auto: `budget_min`, `baseline`, `ramp`, `dwell`, `screening`, `confirm` (2|3), `stair_hold` (s), `soak` (s, 0 = off), `sham` (`--ez`), `seed` (`--el`), `cpu_workers`, `cpu_cluster`, `cpu_load`, `memory_floor`, `storage_size`. Network URLs come from the manual module options (`network` → urls).

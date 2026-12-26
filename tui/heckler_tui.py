@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "1.8.0"
+TUI_VERSION = "1.8.1"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -720,6 +720,51 @@ class SshAdbBackend:
         if m:
             return m.group(1)
         return out.strip().replace("\n", " ")[:140] or "ok"
+
+    def capture_on(self, package: str = "dev.stefan.heckler") -> str:
+        """Enable objective gap capture via ADB: appops allow + agent MediaProjection capture_on.
+
+        Android normally requires an on-screen MediaProjection consent dialog. Granting
+        PROJECT_MEDIA via appops makes the consent activity return immediately, so the
+        TUI/ADB can switch capture on without touching the phone UI.
+        """
+        try:
+            self.shell(["pm", "grant", package, "android.permission.RECORD_AUDIO"], timeout=4.0)
+        except Exception:
+            pass
+        for op in ("RECORD_AUDIO", "PROJECT_MEDIA"):
+            try:
+                self.shell(["appops", "set", package, op, "allow"], timeout=4.0)
+            except Exception:
+                pass
+        try:
+            self.start_activity("capture_on")
+        except Exception as e:
+            return f"error: {e}"
+        deadline = time.time() + 3.5
+        last = "starting"
+        while time.time() < deadline:
+            try:
+                snap = self.snapshot()
+                cap = (snap.get("state") or {}).get("capture") or {}
+                st = str(cap.get("state") or "")
+                if cap.get("listening") or st.startswith("listening"):
+                    return "ON — listening"
+                if st.startswith("unavailable"):
+                    return f"failed: {st}"
+                if st:
+                    last = st
+            except Exception as e:
+                last = str(e)
+            time.sleep(0.2)
+        return f"starting ({last})"
+
+    def capture_off(self) -> str:
+        try:
+            self.broadcast("capture_stop", timeout=5.0)
+            return "OFF — tap-only"
+        except Exception as e:
+            return f"error: {e}"
 
     def agent_pid(self) -> str:
         """Return heckler-agent's pid on the phone, or '' when not running/unreachable."""
@@ -1822,7 +1867,7 @@ def build_gaps_readout_lines(demo: DemoState, inner_w: int, max_gaps: int = 4) -
     max_gaps = max(0, max_gaps)
 
     gap_note = f"  {len(demo.gaps)} detected" if len(demo.gaps) <= max_gaps else f"  {len(demo.gaps)} detected · last {max_gaps} shown"
-    out.append([Seg(f" {I_GAP} OBJECTIVE GAPS", "title"), Seg(gap_note, "dim")])
+    out.append([Seg(f" {I_GAP} OBJECTIVE GAPS", "capture"), Seg(gap_note, "dim")])
     if not demo.gaps:
         out.append([Seg("none detected", "dim")])
     elif max_gaps > 0:
@@ -2107,6 +2152,7 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     if demo.is_live:
         key("b", "prepare player (plugin: play + bg off)", "accent")
         key("c", "toggle app churn (monitor / run)", "accent" if getattr(demo, "churn_info", "").startswith(("ON", "ARMED")) else "default")
+        key("o", "toggle objective gap capture (ADB)", "capture" if demo.capture_ok else "default")
     key("n", "add note (command)")
     key(":", "command line")
     out.append([])
@@ -2163,7 +2209,7 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     out.append([Seg("  state: ", "dim"), Seg(state, "good" if demo.running else "warn")])
     out.append([Seg("  button: ", "dim"), Seg("overlay" if demo.is_live else "overlay (sim)", "default")])
     out.append([Seg("  capture: ", "dim"),
-                Seg("ON — listening" if demo.capture_ok else "OFF — tap-only", "good" if demo.capture_ok else "warn")])
+                Seg("ON — listening" if demo.capture_ok else "OFF — tap-only", "capture")])
     if demo.is_live and getattr(demo, "churn_info", ""):
         ch = demo.churn_info
         out.append([Seg("  churn: ", "dim"),
@@ -2234,7 +2280,7 @@ def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
         (f"  │  {I_CHIP} MemAvailable ", "dim"), (f"{demo.mem_now} MB", "warn" if demo.mem_now < 600 else "default"),
         ("  │  app CPU ", "dim"), (f"{demo.cpu_now:.0f}%", "default"),
         (f"  │  {I_VOL} audio ", "dim"), (f"{demo.dbfs_now:.1f} dBFS", "default"),
-        ("  │  gap capture ", "dim"), ("ON — listening" if demo.capture_ok else "OFF — tap-only", "good" if demo.capture_ok else "warn"),
+        ("  │  gap capture ", "dim"), ("ON — listening" if demo.capture_ok else "OFF — tap-only", "capture"),
         (f"  │  {I_HEART} probe ", "dim"),
     ]
     if demo.is_live:
@@ -2372,16 +2418,16 @@ def build_header_wide(demo: DemoState, width: int, frozen: bool) -> list[list[Se
             v3 += [Seg(f"{I_HEART} plugin —", "dim")]
         v3.append(Seg("  │  ", "line"))
         if demo.capture_ok:
-            v3 += [Seg(f"{I_VOL} OBJECTIVE GAP CAPTURE: ON — listening", "good")]
+            v3 += [Seg(f"{I_VOL} OBJECTIVE GAP CAPTURE: ON — listening", "capture")]
         else:
-            v3 += [Seg(f"{I_WARN} OBJECTIVE GAP CAPTURE: OFF — tap-only", "warn")]
+            v3 += [Seg(f"{I_WARN} OBJECTIVE GAP CAPTURE: OFF — tap-only", "capture")]
         v3.append(Seg("  │  ", "line"))
         v3 += [Seg(demo.safety_label, "good" if demo.safety_ok else "bad")]
     else:
         v3 += [Seg(f"{I_WARN} demo mode", "warn"),
                Seg("  │  ", "line"), Seg("target audio " + ("SILENT" if demo.audio_is_stopped else "playing"), "dim"),
                Seg("  │  ", "line"),
-               Seg("OBJECTIVE GAP CAPTURE: ON — listening" if demo.capture_ok else "OBJECTIVE GAP CAPTURE: OFF — tap-only", "good" if demo.capture_ok else "warn"),
+               Seg("OBJECTIVE GAP CAPTURE: ON — listening" if demo.capture_ok else "OBJECTIVE GAP CAPTURE: OFF — tap-only", "capture"),
                Seg("  │  ", "line"), Seg(demo.safety_label, "good")]
     row3 = pad_segments(v3, width)
     return [row1, row2, row3]
@@ -2398,7 +2444,7 @@ def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         else:
             bstyle = "banner_on"
     else:
-        btxt = f" {I_WARN} OBJECTIVE GAP CAPTURE: OFF — tap-only (enable in heckler app)"
+        btxt = f" {I_WARN} OBJECTIVE GAP CAPTURE: OFF — tap-only (press o in monitor · tests auto-enable)"
         bstyle = "banner_off"
     out.append([Seg(btxt[:inner_w].ljust(inner_w), bstyle)])
     out.append([])
@@ -2431,7 +2477,7 @@ def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     out.append([])
     # objective gaps live in the AGENT window
     gap_note = f"  {len(demo.gaps)} detected" if len(demo.gaps) <= 2 else f"  {len(demo.gaps)} detected · last 2 shown"
-    out.append([Seg(f" {I_GAP} OBJECTIVE GAPS", "agent"), Seg(gap_note, "warn" if demo.gaps else "dim")])
+    out.append([Seg(f" {I_GAP} OBJECTIVE GAPS", "capture"), Seg(gap_note, "warn" if demo.gaps else "dim")])
     if not demo.gaps:
         if not demo.capture_ok:
             out.append([Seg("  none — capture is OFF (tap-only); enable objective gap capture on the phone to detect audible dropouts", "warn")])
@@ -2517,6 +2563,7 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
     if demo.is_live:
         key(left, "b", "prepare player (play+bg off)", "accent")
         key(left, "c", "toggle app churn (monitor / run)", "accent" if getattr(demo, "churn_info", "").startswith(("ON", "ARMED")) else "default")
+        key(left, "o", "toggle objective gap capture (ADB)", "capture" if demo.capture_ok else "default")
     else:
         key(left, "p", "pause / resume demo" + (" [paused]" if demo.paused else ""))
     key(left, "f", "freeze view" + (" [frozen]" if frozen else ""))
@@ -2572,7 +2619,7 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
     right.append([Seg("  state: ", "dim"), Seg(state, "good" if demo.running else "warn")])
     right.append([Seg("  button: ", "dim"), Seg("overlay" if demo.is_live else "overlay (sim)", "default")])
     right.append([Seg("  capture: ", "dim"),
-                  Seg("ON — listening" if demo.capture_ok else "OFF — tap-only", "good" if demo.capture_ok else "warn")])
+                  Seg("ON — listening" if demo.capture_ok else "OFF — tap-only", "capture")])
     if demo.is_live and getattr(demo, "churn_info", ""):
         ch = demo.churn_info
         right.append([Seg("  churn: ", "dim"), Seg(ch[:max(12, colw2 - 9)], "good" if ch.startswith(("ON", "ARMED")) else "dim")])
@@ -2795,8 +2842,8 @@ class CursesAttr:
             "magenta": bold, "line": dim, "dim": dim, "default": 0, "bar": rev | bold,
             "key": bold | rev, "orange": bold,
             "agent": bold, "plugin": bold, "events": bold, "control": bold,
-            "status": bold, "focus": bold, "banner_on": rev | bold, "banner_off": rev | bold,
-            "banner_gap": rev | bold,
+            "status": bold, "focus": bold, "capture": bold, "banner_on": rev | bold,
+            "banner_off": rev | bold, "banner_gap": rev | bold,
         }
         self.default_attr = self.map["default"]
         try:
@@ -2829,14 +2876,15 @@ class CursesAttr:
                     "control": (108, 233),  # green — control/keys/status
                     "status": (251, 233),   # white bold — event stream
                     "focus": (251, 233),    # focused border
-                    "banner_on": (233, 108),   # dark on green
-                    "banner_off": (233, 187),  # dark on yellow
-                    "banner_gap": (233, 167),  # dark on red
+                    "capture": (175, 233),     # dragonPink — objective gap capture
+                    "banner_on": (233, 175),   # dark on dragonPink
+                    "banner_off": (175, 235),  # dragonPink on dark panel
+                    "banner_gap": (233, 167),  # dark on red — gap active alarm
                 }
                 flags = {"title": bold, "bad": bold, "bar": bold, "key": bold,
                          "agent": bold, "plugin": bold, "events": bold, "control": bold,
-                         "status": bold, "focus": bold, "banner_on": bold, "banner_off": bold,
-                         "banner_gap": bold}
+                         "status": bold, "focus": bold, "capture": bold, "banner_on": bold,
+                         "banner_off": bold, "banner_gap": bold}
                 for idx, (style, (fg, bg)) in enumerate(pairs.items(), start=1):
                     curses.init_pair(idx, fg, bg)
                     self.map[style] = curses.color_pair(idx) | flags.get(style, 0)
@@ -2861,14 +2909,15 @@ class CursesAttr:
                     "control": (curses.COLOR_GREEN, -1),
                     "status": (curses.COLOR_WHITE, -1),
                     "focus": (curses.COLOR_WHITE, -1),
-                    "banner_on": (curses.COLOR_BLACK, curses.COLOR_GREEN),
-                    "banner_off": (curses.COLOR_BLACK, curses.COLOR_YELLOW),
+                    "capture": (curses.COLOR_MAGENTA, -1),
+                    "banner_on": (curses.COLOR_BLACK, curses.COLOR_MAGENTA),
+                    "banner_off": (curses.COLOR_MAGENTA, curses.COLOR_BLACK),
                     "banner_gap": (curses.COLOR_BLACK, curses.COLOR_RED),
                 }
                 flags = {"title": bold, "bad": bold, "bar": bold, "key": bold, "line": dim, "dim": dim,
                          "agent": bold, "plugin": bold, "events": bold, "control": bold,
-                         "status": bold, "focus": bold, "banner_on": bold, "banner_off": bold,
-                         "banner_gap": bold}
+                         "status": bold, "focus": bold, "capture": bold, "banner_on": bold,
+                         "banner_off": bold, "banner_gap": bold}
                 for idx, (style, (fg, bg)) in enumerate(pairs8.items(), start=1):
                     curses.init_pair(idx, fg, bg)
                     self.map[style] = curses.color_pair(idx) | flags.get(style, 0)
@@ -2880,8 +2929,8 @@ class CursesAttr:
                 "magenta": bold, "line": dim, "dim": dim, "default": 0, "bar": rev | bold,
                 "key": bold | rev, "orange": bold,
                 "agent": bold, "plugin": bold, "events": bold, "control": bold,
-                "status": bold, "focus": bold, "banner_on": rev | bold, "banner_off": rev | bold,
-                "banner_gap": rev | bold,
+                "status": bold, "focus": bold, "capture": bold, "banner_on": rev | bold,
+                "banner_off": rev | bold, "banner_gap": rev | bold,
             }
             self.default_attr = 0
 
@@ -2899,6 +2948,8 @@ HELP_SECTIONS = [
         ("a", "live mode only: preflight check, then start an auto session on the agent"),
         ("m", "live mode only: preflight check, then start a manual session on the agent"),
         ("b", "live mode only: ask plugin to prepare the player (play + background scans/song detection off)"),
+        ("c", "live mode only: toggle app churn (monitor mode starts/stops launches; a=no churn, A=with churn)"),
+        ("o", "live mode only: toggle objective gap capture in monitor mode via ADB; tests auto-enable it"),
         ("p", "live mode only: toggle PROBE view (plugin telemetry / preflight status)"),
         ("preflight / check", "command line: run the plugin preflight check without starting"),
         ("s  s", "stop the run (second press within 2 s confirms)"),
@@ -3127,6 +3178,7 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
             if app.live and app.churn_worker is not None:
                 run_now = bool(app.demo.running)
                 app.sync_churn(run_now, str(getattr(app.demo, "phase_kind", "") or ""), prev_run_active)
+                app.sync_capture(run_now, prev_run_active)
                 app.sync_keep_awake(app.keep_awake_wanted())
                 prev_run_active = run_now
             if not app.frozen and not app.demo.is_live:
@@ -3223,6 +3275,8 @@ class AppState:
         self.run_churn_override: bool | None = None  # a=False (no churn), A=True (with churn), m=None (use c state)
         self.churn_worker: AppChurnWorker | None = None
         self.keep_awake_active: bool = False
+        self.capture_monitor: bool = False            # o toggle: objective gap capture in monitor mode
+        self.capture_run_override: bool | None = None # auto-enabled at test start
         self._churn_lock = threading.Lock()
         self._churn_events: list[tuple[str, str, str]] = []
         self.probe_view = False
@@ -3360,6 +3414,47 @@ class AppState:
                 pass
 
         threading.Thread(target=work, name="heckler-tui-keepawake", daemon=True).start()
+
+    def _send_capture(self, on: bool, quiet: bool = False) -> None:
+        if not self.live or self.backend is None:
+            return
+        backend = self.backend
+
+        def work() -> None:
+            try:
+                res = backend.capture_on() if on else backend.capture_off()
+            except Exception as e:
+                res = f"error: {e}"
+            if quiet:
+                lvl = "WARN" if str(res).startswith(("error", "failed")) else "INFO"
+                with self._churn_lock:
+                    self._churn_events.append((lvl, "capture", str(res)))
+            else:
+                self._push_result("objective capture " + ("ON" if on else "OFF"), res)
+
+        threading.Thread(target=work, name="heckler-tui-capture", daemon=True).start()
+
+    def set_capture(self, on: bool) -> str:
+        if not self.live or self.backend is None:
+            return "objective gap capture is only available in live mode"
+        if self.demo.running:
+            return "run active — objective gap capture is automatic during tests"
+        self.capture_monitor = bool(on)
+        self._send_capture(self.capture_monitor)
+        if self.capture_monitor:
+            return "objective gap capture ON — enabling via ADB (appops PROJECT_MEDIA + capture_on)…"
+        return "objective gap capture OFF — tap-only"
+
+    def toggle_capture(self) -> str:
+        return self.set_capture(not self.capture_monitor)
+
+    def sync_capture(self, run_now: bool, prev_run_active: bool) -> None:
+        if not self.live or self.backend is None:
+            return
+        if not run_now and prev_run_active:
+            if self.capture_run_override and not self.capture_monitor:
+                self._send_capture(False, quiet=True)
+            self.capture_run_override = None
 
     def _set_run_churn(self, with_churn: bool) -> None:
         """Set churn mode for the run about to start (a=False, A=True)."""
@@ -3523,19 +3618,34 @@ class AppState:
         threading.Thread(target=work, name="heckler-tui-plugin-cmd", daemon=True).start()
         return "sent"
 
-    def _agent_start(self, cmd: str) -> str:
+    def _agent_start(self, cmd: str, with_capture: bool = True) -> str:
         if not self.live or self.backend is None:
             return "not connected"
         backend = self.backend
         extra = getattr(self, "auto_args", []) if cmd == "start_auto" else None
+        if with_capture and cmd in ("start_auto", "start_manual"):
+            self.capture_run_override = True
 
         def work() -> None:
+            cap_res = ""
+            if with_capture:
+                try:
+                    cap_res = backend.capture_on()
+                except Exception as e:
+                    cap_res = f"error: {e}"
             try:
                 backend.start_activity(cmd, extra_args=extra)
                 res = "requested" + (" (auto profile)" if cmd == "start_auto" and extra else "")
+                if cap_res:
+                    res += f" · objective capture {cap_res}"
             except Exception as e:
                 res = f"error: {e}"
                 self.demo.connection_error = str(e)
+                if with_capture and not self.capture_monitor:
+                    try:
+                        backend.capture_off()
+                    except Exception:
+                        pass
             self._push_result(cmd, res)
 
         threading.Thread(target=work, name="heckler-tui-start", daemon=True).start()
@@ -3698,6 +3808,11 @@ class AppState:
                 self.set_msg(self.toggle_churn())
             else:
                 self.set_msg("app churn is only available in live mode")
+        elif ch == ord("o"):
+            if self.live:
+                self.set_msg(self.toggle_capture())
+            else:
+                self.set_msg("objective gap capture is only available in live mode")
         elif ch == ord("p"):
             if self.live:
                 self.probe_view = not self.probe_view
@@ -3921,6 +4036,13 @@ class AppState:
                 return
             if cmd in ("churn", "app_churn"):
                 self.set_msg(self.toggle_churn())
+                return
+            if cmd in ("capture", "objective", "gapcapture", "gap_capture"):
+                a = arg.strip().lower()
+                if a in ("on", "off"):
+                    self.set_msg(self.set_capture(a == "on"))
+                else:
+                    self.set_msg(self.toggle_capture())
                 return
             if cmd in ("pause", "resume", "restart"):
                 self.set_msg(f"{cmd} is demo-only")

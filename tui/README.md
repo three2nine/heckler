@@ -98,12 +98,17 @@ heckler-tui (pi5) --ssh--> stefan@10.0.1.9 --adb--> Samsung phone --> heckler-ag
 - actions: space = `tap --es source tui`, `,` = `audio_stop`, `.` =
   `audio_continue`, `u` = `undo`, `` ` `` = `delete_last`, `s s` = `stop`,
   `p` = toggle PROBE view, `b` = plugin prepare (play + background scans off),
-  `a` = preflight check then start auto via `AdbStartActivity`, `m` = preflight
-  check then start manual; a failed `a`/`m` on fixable preflight reasons sends
-  plugin `prepare` automatically
+  `o` = toggle objective gap capture in monitor mode via ADB (appops
+  PROJECT_MEDIA allow + `AdbStartActivity cmd=capture_on` / `capture_stop`),
+  `a` = preflight check then start auto via `AdbStartActivity`, `A` = auto
+  with app churn, `m` = preflight check then start manual; every test start
+  automatically enables objective gap capture via ADB first (and restores the
+  previous monitor capture state when the run ends); a failed `a`/`m` on
+  fixable preflight reasons sends plugin `prepare` automatically
 - commands: `:tap`, `:undo`, `:delete_last`, `:stop`, `:audio_stop`,
   `:audio_continue`, `:start_auto [force]`, `:start_manual [force]`,
   `:preflight`, `:prepare`, `:plugin play|background_off|prepare`,
+  `:capture [on|off]` / `:objective` (same as `o`),
   `:note <text>`, `:freeze`, `:follow`, `:clear`
 - plugin control: `b` / `:prepare` broadcasts `dev.stefan.heckler.PLUGIN_CONTROL`
   `cmd=prepare` to the plugin app (`plugin_package` in config): it starts
@@ -189,14 +194,14 @@ the panel; no cutouts are logged while it is open.
 Wide layout at 220x70 (>= 190x60):
 
 - header 3 rows: identity / run+phase / global status; row 3 highlights
-  **OBJECTIVE GAP CAPTURE: ON — listening** (green) or **OFF — tap-only**
-  (yellow)
+  **OBJECTIVE GAP CAPTURE: ON — listening** or **OFF — tap-only** in the
+  dedicated capture colour (dragonPink)
 - STATUS event stream 220x7 full width (white border)
 - two side-by-side telemetry boxes 110x35 each, colour-grouped:
   - **AGENT** (teal border/title): a full-width capture banner at the top
-    (green ON / yellow OFF / red GAP ACTIVE), CPU, memory, SoC zone, app
-    audio, storage I/O curves, then **OBJECTIVE GAPS** (count + last gaps),
-    thresholds and combinations
+    (pink ON / dark-pink OFF / red GAP ACTIVE), CPU, memory, SoC zone, app
+    audio, storage I/O curves, then **OBJECTIVE GAPS** in the capture colour
+    (count + last gaps), thresholds and combinations
   - **PLUGIN** (purple border/title): source/seq/age, state/labels, preflight
     line, metric curves in the same thin-lined table, other metrics and plugin
     events
