@@ -112,6 +112,63 @@ def fmt_time_dec(sec: float) -> str:
     return f"{m:02d}:{s:04.1f}"
 
 
+_BRAILLE_BITS = ((0x01, 0x08), (0x02, 0x10), (0x04, 0x20), (0x40, 0x80))
+
+
+def braille_chart(values: list[float], width: int, rows: int = 2) -> list[str]:
+    """Render a smooth multi-row curve with Unicode Braille dot cells.
+
+    Each terminal cell is 2 dot-columns x 4 dot-rows, so a 2-row-tall chart has
+    2*width horizontal samples and 8 vertical levels per cell, and adjacent
+    columns are connected vertically to form a continuous line. Braille is part
+    of Unicode, so it renders in JetBrains Mono NF as well as any monospace font.
+    """
+    if width <= 0 or rows <= 0:
+        return ["" for _ in range(rows)]
+    if not values:
+        return [" " * width for _ in range(rows)]
+    dots_x = width * 2
+    dots_y = rows * 4
+    vals = [float(v) for v in values[-max(dots_x, 40):]]
+
+    # resample to dot-column resolution by linear interpolation
+    if len(vals) == 1:
+        samples = vals * dots_x
+    else:
+        samples = []
+        last = len(vals) - 1
+        for x in range(dots_x):
+            pos = x * last / max(1, dots_x - 1)
+            i0 = int(pos)
+            i1 = min(last, i0 + 1)
+            frac = pos - i0
+            samples.append(vals[i0] * (1.0 - frac) + vals[i1] * frac)
+    lo, hi = min(samples), max(samples)
+    if hi - lo < 1e-9:
+        lo -= 1.0
+        hi += 1.0
+
+    grid = [[0] * width for _ in range(rows)]
+    prev_y: int | None = None
+    for x, v in enumerate(samples):
+        rel = (v - lo) / (hi - lo)
+        y = int(round((1.0 - rel) * (dots_y - 1)))
+        y = max(0, min(dots_y - 1, y))
+        ya, yb = (y, y) if prev_y is None else (min(prev_y, y), max(prev_y, y))
+        cell_x = x // 2
+        bit_col = x % 2
+        for yy in range(ya, yb + 1):
+            cell_row = yy // 4
+            row_in = yy % 4
+            grid[cell_row][cell_x] |= _BRAILLE_BITS[row_in][bit_col]
+        prev_y = y
+
+    return [
+        "".join(chr(0x2800 + mask) if mask else " " for mask in row)
+        for row in grid
+    ]
+
+
 def sparkline(values: list[float], width: int, style: str = "accent") -> list[Seg]:
     if width <= 0:
         return []
@@ -259,6 +316,7 @@ class DemoState:
         self.zone_hist: list[float] = []
         self.dbfs_hist: list[float] = []
         self.beat_hist: list[float] = []
+        self.io_hist: list[float] = []
         self.cpu_now = 0.0
         self.freq_now = 0.0
         self.mem_now = 0
@@ -339,12 +397,16 @@ class DemoState:
         self.batt_now = 34.8 + min(4.2, self.elapsed / 260.0) + self.rng.uniform(-0.1, 0.1)
         self.dbfs_now = max(-70.0, min(-8.0, -24.5 - i_cpu * 0.045 + self.rng.uniform(-4.5, 3.5)))
         self.probe_buffer = max(6.0, min(95.0, 66.0 - i_cpu * 0.38 + self.rng.uniform(-3, 3)))
+        rate = 0.25 + (i_sto / 100.0) * 2.2 + self.rng.uniform(0.0, 0.15)
+        self.io_w += rate
+        self.io_r += rate * 0.94
 
         self.cpu_hist.append(self.cpu_now)
         self.mem_hist.append(float(self.mem_now))
         self.zone_hist.append(self.zone_now)
         self.dbfs_hist.append(self.dbfs_now)
-        for arr in (self.cpu_hist, self.mem_hist, self.zone_hist, self.dbfs_hist, self.beat_hist):
+        self.io_hist.append(self.io_w)
+        for arr in (self.cpu_hist, self.mem_hist, self.zone_hist, self.dbfs_hist, self.beat_hist, self.io_hist):
             if len(arr) > 80:
                 del arr[:-80]
 
@@ -602,22 +664,22 @@ def build_analysis_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         out.append(segs)
 
     # --- live telemetry -----------------------------------------------------
-    section(f" {I_CHART} LIVE TELEMETRY", "1 Hz telemetry · 1 Hz probe (demo values)")
+    section(f" {I_CHART} LIVE TELEMETRY", "1 Hz telemetry · 1 Hz probe · Braille curves (demo values)")
 
-    # label 14 + spark + 2 + value 13 + detail
-    spark_w = max(6, min(26, w - 67))
+    # label 14 + 2-row Braille curve + 2 + value 13 + detail; 2 rows per metric
+    curve_w = max(12, min(58, w - 14 - 2 - 12 - 1 - 30))
 
     def metric_row(label: str, values: list[float], value: str, detail: str,
                    vstyle: str = "default", sstyle: str = "accent") -> None:
-        row: list[Seg] = [Seg(f"{label:<13} ", "dim")]
-        row += sparkline(values, spark_w, sstyle)
-        row += [Seg("  "), Seg(f"{value:<12}  ", vstyle), Seg(detail, "dim")]
-        out.append(row)
+        chart = braille_chart(values, curve_w, rows=2)
+        out.append([Seg(f"{label:<13} ", "dim"), Seg(chart[0], sstyle),
+                    Seg("  "), Seg(f"{value:<12}  ", vstyle), Seg(detail, "dim")])
+        out.append([Seg(" " * 14, "dim"), Seg(chart[1], sstyle)])
 
     cpu_style = "warn" if demo.cpu_now > 85 else "default"
     metric_row(f" {I_BOLT} CPU (app)", demo.cpu_hist, f"{demo.cpu_now:.0f} %",
                f"freq {demo.freq_now:.0f}% · {1 if demo.intensities.get('cpu', 0) > 1 else 0} worker",
-               cpu_style, "accent")
+               cpu_style, "warn" if demo.cpu_now > 85 else "accent")
 
     mem_style = "warn" if demo.mem_now < 600 else "default"
     metric_row(f" {I_CHIP} Memory", demo.mem_hist, f"{demo.mem_now} MB",
@@ -633,22 +695,22 @@ def build_analysis_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         st = demo.active_audio_stop
         audio_detail = f"{I_PAUSE} SILENT {st.duration(demo.elapsed):.1f} s · waiting for '.'"
         audio_val_style = "bad"
-        audio_spark_style = "bad"
+        audio_curve_style = "bad"
     else:
         gap_txt = "gap active" if demo.gap_active else "no gap"
         last_gap = f"last {demo.gaps[-1].duration_ms} ms @ {fmt_time_dec(demo.gaps[-1].t)}" if demo.gaps else "no gaps yet"
         audio_detail = f"{gap_txt} · {last_gap}"
         audio_val_style = "warn" if demo.gap_active else "default"
-        audio_spark_style = "good"
+        audio_curve_style = "good"
     metric_row(f" {I_VOL} Audio", demo.dbfs_hist, f"{demo.dbfs_now:.1f} dBFS",
-               audio_detail, audio_val_style, audio_spark_style)
+               audio_detail, audio_val_style, audio_curve_style)
 
     beat_style = "warn" if demo.probe_last > 1.05 else "good"
     metric_row(f" {I_HEART} Probe", [v * 10.0 for v in demo.beat_hist], f"{demo.probe_last:.2f} s",
                f"max {demo.probe_max:.2f} s · buf {demo.probe_buffer:.0f}% · ur {demo.probe_underruns}",
                beat_style, beat_style)
 
-    metric_row(f" {I_DISK} Storage", [], f"{demo.storage_free_mb / 1024:.1f} GB free",
+    metric_row(f" {I_DISK} Storage", demo.io_hist, f"{demo.storage_free_mb / 1024:.1f} GB free",
                f"io w {demo.io_w:.1f} / r {demo.io_r:.1f} MB",
                "default", "accent")
 
@@ -973,17 +1035,17 @@ def pane_sizes(width: int, height: int) -> tuple[int, int, int, int, int, int, i
     control_w = max(38, min(54, int(round(width * 0.25))))
     left_w = width - control_w
 
-    gaps_h = max(7, min(13, int(round(bottom_h * 0.27))))
-    analysis_h = max(9, min(22, int(round(bottom_h * 0.42))))
+    gaps_h = max(8, min(11, int(round(bottom_h * 0.21))))
+    analysis_h = max(12, min(25, int(round(bottom_h * 0.48))))
     events_h = bottom_h - analysis_h - gaps_h
     if events_h < 5:
         events_h = 5
         deficit = bottom_h - analysis_h - gaps_h - events_h
-        take_a = min(max(0, analysis_h - 9), deficit)
+        take_a = min(max(0, analysis_h - 12), deficit)
         analysis_h -= take_a
         deficit -= take_a
         if deficit > 0:
-            gaps_h = max(7, gaps_h - deficit)
+            gaps_h = max(8, gaps_h - deficit)
         events_h = max(4, bottom_h - analysis_h - gaps_h)
     return top_h, bottom_h, control_w, left_w, analysis_h, events_h, gaps_h
 

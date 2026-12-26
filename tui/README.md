@@ -64,6 +64,11 @@ window only — the gaps/readout window stays pinned at the bottom-left.
 
 - Nerd Font icon glyphs throughout (requires a Nerd Font such as JetBrains
   Mono Nerd Font; layout still works without it, icons just show as boxes).
+- Live telemetry curves use Unicode Braille dot cells (2 columns x 4 dot rows
+  per terminal cell, two cells tall = 8 vertical levels, adjacent columns
+  connected) instead of one-row block sparklines. Braille is standard Unicode,
+  so it renders in JetBrains Mono NF and any other monospace font; Nerd Font is
+  only used for the icons, not for the curves.
 - **Kanagawa Wave** palette mapped to 256-colour curses pairs (sumiInk3
   background, fujiWhite text, crystalBlue accent, springGreen good, carpYellow
   warn, waveRed bad, crystalPurple memory, surimiOrange keys). Falls back to
