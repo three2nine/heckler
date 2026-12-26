@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.4.2"
+TUI_VERSION = "2.5.0"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -271,6 +271,7 @@ class GapRec:
     duration_ms: int
     min_dbfs: float
     phase: str
+    gid: int = 0
 
 
 @dataclass
@@ -1475,6 +1476,7 @@ class LiveState(DemoState):
         self._seen_stop_ids: set[int] = set()
         self._seen_stop_closed: set[int] = set()
         self._seen_gap_count = 0
+        self._seen_gap_ids: set[int] = set()
         self._prev_title = ""
         self._prev_running = False
         self._last_tel_seq: int | None = None
@@ -1529,6 +1531,7 @@ class LiveState(DemoState):
         self._seen_stop_ids = set()
         self._seen_stop_closed = set()
         self._seen_gap_count = 0
+        self._seen_gap_ids = set()
         self._last_tel_seq = None
 
     def add_log(self, level: str, source: str, text: str) -> None:
@@ -1721,13 +1724,37 @@ class LiveState(DemoState):
                 self.add_log("EVENT", "host", f"{I_PLAY} audio CONTINUED (.) after {rec.duration(self.elapsed):.1f} s")
         self.audio_stops = stops
 
-        # objective gaps: state only carries count + last; accumulate on count growth
+        # objective gaps: consume the agent's recent list (dedupe by id) so bursts of
+        # multiple gaps between two snapshot polls are all shown
         gaps_state = st.get("objectiveGaps") or {}
         gcount = self._inum(gaps_state.get("count"))
         if gcount < self._seen_gap_count:
             self.gaps = []
             self._seen_gap_count = 0
-        if gcount > self._seen_gap_count:
+            self._seen_gap_ids = set()
+        recent = gaps_state.get("recent")
+        if isinstance(recent, list) and recent:
+            for item in recent:
+                if not isinstance(item, dict):
+                    continue
+                gid = self._inum(item.get("id"), 0)
+                if gid > 0 and gid in self._seen_gap_ids:
+                    continue
+                g = GapRec(
+                    self._fnum(item.get("tStartMs")) / 1000.0,
+                    self._inum(item.get("durationMs")),
+                    self._fnum(item.get("minDbfs"), float("nan")),
+                    str(item.get("phaseText") or ""),
+                    gid,
+                )
+                self.gaps.append(g)
+                if len(self.gaps) > 200:
+                    del self.gaps[:-200]
+                if gid > 0:
+                    self._seen_gap_ids.add(gid)
+                self.add_log("EVENT", "capture", f"objective gap {g.duration_ms} ms during {g.phase}")
+            self._seen_gap_count = gcount
+        elif gcount > self._seen_gap_count:
             last = gaps_state.get("last") or {}
             if last:
                 g = GapRec(
@@ -1738,9 +1765,6 @@ class LiveState(DemoState):
                 )
                 self.gaps.append(g)
                 self.add_log("EVENT", "capture", f"objective gap {g.duration_ms} ms during {g.phase}")
-            else:
-                # count grew but no last payload; record placeholder count via dummy gap is avoided
-                pass
             self._seen_gap_count = gcount
 
         # heckler-plugin probe sources (from snapshot.probes)

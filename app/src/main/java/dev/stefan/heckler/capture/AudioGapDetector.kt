@@ -18,10 +18,10 @@ import kotlin.math.sqrt
  * MediaProjection + AudioPlaybackCapture (API 29+, user consent + RECORD_AUDIO) and detects
  * silence gaps in the captured stream on the same monotonic clock as heckler's events.
  *
- * Heuristic: a gap starts after >= 60 ms of quiet (< -45 dBFS) following detected audio and ends
- * when sound returns; gaps of >= 40 ms are reported. This is a tap-free helper and never
- * replaces the listener's tap. When capture is unavailable or silent it reports that state and
- * heckler simply stays in tap-only detection.
+ * Heuristic: a gap starts after >= 30 ms of quiet (< -45 dBFS) following detected audio and ends
+ * when sound returns; gaps of >= 20 ms are reported (10 ms analysis frames). This is a tap-free
+ * helper and never replaces the listener's tap. When capture is unavailable or silent it reports
+ * that state and heckler simply stays in tap-only detection.
  */
 class AudioGapDetector(
     private val ctx: Context,
@@ -52,8 +52,8 @@ class AudioGapDetector(
     companion object {
         private const val SAMPLE_RATE = 48000
         private const val QUIET_DBFS = -45f
-        private const val GAP_START_MS = 60L
-        private const val MIN_GAP_REPORT_MS = 40L
+        private const val GAP_START_MS = 30L
+        private const val MIN_GAP_REPORT_MS = 20L
         private const val MAX_GAP_MS = 8000L
     }
 
@@ -139,7 +139,7 @@ class AudioGapDetector(
                 return
             }
             listener.onState("listening")
-            val frameSamples = SAMPLE_RATE / 50 * 2 // 20 ms stereo
+            val frameSamples = SAMPLE_RATE / 100 * 2 // 10 ms stereo
             val buf = ShortArray(frameSamples)
             val streamStartMono = SystemClock.elapsedRealtime()
             var sawSound = false

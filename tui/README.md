@@ -206,7 +206,7 @@ Wide layout at 220x70 (>= 190x60):
   curves):
   - **AGENT**: capture banner below the curves (plain capture-coloured ON,
     OFF warning, red GAP ACTIVE suffix), CPU, memory, SoC zone, app audio,
-    storage I/O curves, then **OBJECTIVE GAPS** (count + last gaps; recorded
+    storage I/O curves, then **OBJECTIVE GAPS** (count + gaps from the agent recent list, deduped by id; recorded
     live in monitor mode with phase `monitor mode` as well as during runs),
     thresholds and combinations
   - **PLUGIN**: source/seq/age, state/title, two-line preflight (playing/bg +
