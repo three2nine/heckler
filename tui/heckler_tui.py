@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.7.2"
+TUI_VERSION = "2.7.3"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -2021,8 +2021,10 @@ def build_analysis_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     curve_w = max(12, min(58, w - 14 - 2 - 12 - 1 - 30))
 
     def metric_row(label: str, values: list[float], value: str, detail: str,
-                   vstyle: str = "default", sstyle: str = "agent") -> None:
-        chart = braille_chart(values, curve_w, rows=2)
+                   vstyle: str = "default", sstyle: str = "agent", invert: bool = False) -> None:
+        # invert flips the plotted curve only (e.g. memory: up = less available = more stress);
+        # the numeric value next to the curve always stays the real measurement.
+        chart = braille_chart([-v for v in values] if invert else values, curve_w, rows=2)
         out.append([Seg(f"{label:<13} ", "agent"), Seg(chart[0], sstyle),
                     Seg("  "), Seg(f"{value:<12}  ", vstyle), Seg(detail, "dim")])
         out.append([Seg(" " * 14, "dim"), Seg(chart[1], sstyle)])
@@ -2036,7 +2038,7 @@ def build_analysis_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     mem_style = "warn" if demo.mem_now < 600 else "default"
     metric_row(f" {I_CHIP} Memory", demo.mem_hist, f"{demo.mem_now} MB",
                "available · floor 450 · swap 1.3/2.0 GB",
-               mem_style, "agent")
+               mem_style, "agent", invert=True)
 
     zone_style = "warn" if demo.zone_now >= 76 else "default"
     metric_row(f" {I_TEMP} SoC zone", demo.zone_hist, f"{demo.zone_now:.1f}°C",
@@ -2303,7 +2305,9 @@ def chart_table(rows: list[tuple], inner_w: int, label_style: str = "dim") -> li
 
     out.append(row_line("metric", "scale", "trend (last 60)", "now", "reference / note", cstyle="dim"))
     out.append(thin_rule())
-    for (label, values, value_text, detail, vstyle, cstyle, unit) in rows:
+    for row in rows:
+        label, values, value_text, detail, vstyle, cstyle, unit = row[:7]
+        invert = bool(row[7]) if len(row) > 7 else False
         vals = [float(v) for v in (values or [])][-60:]
         if vals:
             lo, hi = min(vals), max(vals)
@@ -2312,7 +2316,8 @@ def chart_table(rows: list[tuple], inner_w: int, label_style: str = "dim") -> li
             else:
                 scale = f"{lo:.0f}-{hi:.0f}{unit}"
             scale = scale[:scale_w]
-            chart = braille_chart(vals, chart_w, rows=2)
+            # invert flips the plotted curve only; scale and numeric value stay real
+            chart = braille_chart([-v for v in vals] if invert else vals, chart_w, rows=2)
         else:
             scale = f"--{unit}"[:scale_w]
             chart = [" " * chart_w, " " * chart_w]
@@ -3037,7 +3042,7 @@ def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
          f"freq {demo.freq_now:.0f}% · {cpu_workers} wrk", cpu_style,
          "warn" if demo.cpu_now > 85 else "agent", "%"),
         (f" {I_CHIP} Memory", demo.mem_hist, f"{demo.mem_now} MB",
-         "avail · floor 450 MB", mem_style, "agent", "MB"),
+         "avail · floor 450 MB", mem_style, "agent", "MB", True),
         (f" {I_TEMP} SoC zone", demo.zone_hist, f"{demo.zone_now:.1f}°C",
          f"lim 80 · bat {demo.batt_now:.1f}°C {demo.batt_pct}%", zone_style,
          "warn" if demo.zone_now >= 70 else "agent", "°C"),

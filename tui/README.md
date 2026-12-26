@@ -113,7 +113,9 @@ heckler-tui (pi5) --ssh--> stefan@10.0.1.9 --adb--> Samsung phone --> heckler-ag
   avoid stale-snapshot inversion; dashboard MONITOR LOAD section and CONTROL
   status show red/green control lights: green = load ON 100%, red = off; the CPU
   telemetry row shows the live worker count reported by the agent (8 workers with
-  monitor CPU load, 0 when off)),
+  monitor CPU load, 0 when off); the Memory telemetry curve is drawn inverted
+  (up = falling MemAvailable = more memory stress) while its numeric value stays
+  the real MemAvailable in MB and the chart scale keeps the real MB range),
   `a` = preflight check then start auto via `AdbStartActivity`, `A` = auto
   with app churn, `m` = preflight check then start manual; every test start
   automatically enables objective gap capture via ADB first (and restores the
