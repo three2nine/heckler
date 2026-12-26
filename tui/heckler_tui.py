@@ -613,6 +613,7 @@ def build_center_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     out.append([])
 
     # --- events & gaps ------------------------------------------------------
+    max_ev = 14 if len(out) + 2 < 46 else 8
     section("CUTOUT EVENTS", f"{len(demo.active_events)} active / {len(demo.events)} total")
     if w >= 76:
         stress_w = 9
@@ -620,7 +621,7 @@ def build_center_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         attr_w = max(16, w - 21 - phase_w - 1 - stress_w - 2)
         out.append([Seg(f"{'#':>2}  {'time':<8} {'src':<7} {f'step':<{phase_w}} {f'stress':<{stress_w}} attribution", "dim")])
         cont_indent = " " * (21 + phase_w + 1 + stress_w + 1)
-        for ev in demo.events[-8:]:
+        for ev in demo.events[-max_ev:]:
             base = "dim" if ev.undone else "default"
             stress_short = ev.stress.replace("memory", "mem").replace("storage", "sto")
             attr = ev.attribution + ("  [undone]" if ev.undone else "")
@@ -637,7 +638,7 @@ def build_center_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
                 out.append([Seg(cont_indent, "dim"), Seg(extra, base)])
     else:
         phase_w = max(12, w - 24)
-        for ev in demo.events[-8:]:
+        for ev in demo.events[-max_ev:]:
             base = "dim" if ev.undone else "default"
             stress_short = ev.stress.replace("memory", "mem").replace("storage", "sto")
             out.append([
@@ -658,18 +659,32 @@ def build_center_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     section("OBJECTIVE GAPS", f"{len(demo.gaps)} detected")
     if not demo.gaps:
         out.append([Seg("none detected", "dim")])
-    for g in demo.gaps[-6:]:
+    for g in demo.gaps[-8:]:
         out.append([
             Seg(f"{fmt_time_dec(g.t)}  ", "dim"),
             Seg(f"{g.duration_ms:>4} ms  ", "warn"),
             Seg(f"min {g.min_dbfs:.1f} dBFS  ", "dim"),
             Seg(g.phase, "default"),
         ])
+
+    out.append([])
+    section("READOUT", "provisional, derived from the current trial table")
+    confirmed = [r for r in demo.thresholds if r.confirmed]
+    running = [r for r in demo.thresholds if not r.confirmed and "in progress" in r.outcome]
+    parts: list[Seg] = []
+    if confirmed:
+        parts.append(Seg("reproducible: " + ", ".join(f"{DISPLAY[r.stressor]} {r.outcome.split(' at ')[1].split(' (')[0]}" for r in confirmed) + "   ", "good"))
+    if running:
+        parts.append(Seg("in progress: " + ", ".join(DISPLAY[r.stressor] for r in running) + "   ", "accent"))
+    parts.append(Seg(f"objective gaps: {len(demo.gaps)} ({demo.gaps[-1].duration_ms} ms last)   " if demo.gaps else "objective gaps: 0   ", "warn" if demo.gaps else "dim"))
+    parts.append(Seg(f"tap events: {len(demo.active_events)} active / {len(demo.events)} total", "dim"))
+    out.append(parts)
     return out
 
 
 def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, command_text: str,
-                        message: str, frozen: bool, stop_armed: bool) -> list[list[Seg]]:
+                        message: str, frozen: bool, stop_armed: bool,
+                        history: list[str] | None = None) -> list[list[Seg]]:
     out: list[list[Seg]] = []
 
     def key(k: str, desc: str, style: str = "default") -> None:
@@ -710,6 +725,27 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     else:
         out.append([Seg("", "dim")])
     out.append([])
+    head("UP NEXT")
+    if demo.running and demo.step_idx + 1 < len(demo.steps):
+        for i, st in enumerate(demo.steps[demo.step_idx + 1: demo.step_idx + 4]):
+            marker = "then " if i == 0 else "     "
+            prefix = f"  {marker}{st.hold:>3.0f} s  "
+            width = max(10, inner_w - len(prefix) - 1)
+            wrapped = textwrap.wrap(st.title, width=width) or [""]
+            style = "default" if i == 0 else "dim"
+            out.append([Seg(prefix, "dim"), Seg(wrapped[0], style)])
+            for extra in wrapped[1:]:
+                out.append([Seg(" " * len(prefix), "dim"), Seg(extra, "dim")])
+    else:
+        out.append([Seg("  " + ("run finished — press r to restart" if demo.finished else "idle"), "dim")])
+    out.append([])
+    head("HISTORY")
+    if history:
+        for h in history[-3:]:
+            out.append([Seg("  : ", "dim"), Seg(h[:max(10, inner_w - 4)], "dim")])
+    else:
+        out.append([Seg("  no commands yet", "dim")])
+    out.append([])
     head("STATUS")
     state = "running" if demo.running else ("finished" if demo.finished else "idle")
     out.append([Seg("  state: ", "dim"), Seg(state, "good" if demo.running else "warn")])
@@ -747,6 +783,8 @@ def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
         (" / ", "dim"), (fmt_time(demo.budget_s), "default"),
         ("  │  cutouts ", "dim"), (str(len(demo.active_events)), "good"),
         ("  │  gaps ", "dim"), (str(len(demo.gaps)), "warn" if demo.gaps else "dim"),
+        ("  │  seed ", "dim"), ("4242", "default"),
+        ("  │  buttons ", "dim"), ("cutout + stop overlay", "default"),
     ]
     if demo.paused:
         parts.append(("  │  PAUSED", "warn"))
@@ -774,13 +812,14 @@ def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
 def pane_sizes(width: int, height: int) -> tuple[int, int, int, int]:
     """Return (top_h, bottom_h, analysis_w, control_w).
 
-    At the 160x50 target: top status/event stream is full-width 160x14,
-    the bottom row is split into analysis 117x33 and control 43x33.
+    Target 200x70: header 3 rows, top status event stream 200x17,
+    bottom row analysis 150x50 left and control 50x50 right.
     """
     body_h = height - 3  # three header rows
-    top_h = max(8, min(16, int(round(body_h * 0.30))))
+    top_h = max(8, min(20, int(round(body_h * 0.26))))
+    top_h = min(top_h, max(8, body_h - 9))
     bottom_h = body_h - top_h
-    control_w = max(34, min(48, int(round(width * 0.27))))
+    control_w = max(38, min(54, int(round(width * 0.25))))
     analysis_w = width - control_w
     return top_h, bottom_h, analysis_w, control_w
 
@@ -788,7 +827,8 @@ def pane_sizes(width: int, height: int) -> tuple[int, int, int, int]:
 def compose_frame(demo: DemoState, width: int, height: int, *,
                   focus: str = "status", log_follow: bool = True, log_scroll: int = 0,
                   center_scroll: int = 0, command_mode: bool = False, command_text: str = "",
-                  message: str = "", frozen: bool = False, stop_armed: bool = False) -> list[list[Seg]]:
+                  message: str = "", frozen: bool = False, stop_armed: bool = False,
+                  history: list[str] | None = None) -> list[list[Seg]]:
     if width < MIN_W or height < MIN_H:
         msg = f"terminal too small — resize to at least {MIN_W} x {MIN_H} (current {width} x {height})"
         rows = [[Seg(msg, "warn")]]
@@ -828,7 +868,7 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
     # --- bottom-right pane: control console ---
     control_lines = build_control_lines(demo, control_w - 2, command_mode=command_mode,
                                         command_text=command_text, message=message,
-                                        frozen=frozen, stop_armed=stop_armed)
+                                        frozen=frozen, stop_armed=stop_armed, history=history)
     control_box = make_box("CONTROL", control_lines, control_w, bottom_h,
                            focused=command_mode, badge="keys" if not command_mode else "input")
 
@@ -983,6 +1023,7 @@ def run_curses(demo: DemoState) -> None:
                     command_mode=app.command_mode, command_text=app.command_text,
                     message=app.message, frozen=app.frozen,
                     stop_armed=(now - app.stop_armed_at < 2.0) if app.stop_armed_at else False,
+                    history=app.history,
                 )
                 stdscr.erase()
                 for y, row in enumerate(frame):
@@ -1265,8 +1306,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="heckler-tui draft (demo data, no device connection yet)")
     parser.add_argument("--demo", action="store_true", help="run the interactive demo (default)")
     parser.add_argument("--snapshot", action="store_true", help="print a static plain-text preview and exit")
-    parser.add_argument("--width", type=int, default=160, help="snapshot width in columns (default 160)")
-    parser.add_argument("--height", type=int, default=50, help="snapshot height in rows (default 50)")
+    parser.add_argument("--width", type=int, default=200, help="snapshot width in columns (default 200)")
+    parser.add_argument("--height", type=int, default=70, help="snapshot height in rows (default 70)")
     args = parser.parse_args(argv)
 
     demo = DemoState()

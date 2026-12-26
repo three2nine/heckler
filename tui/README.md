@@ -2,7 +2,7 @@
 
 Three-pane terminal UI for the heckler package.
 
-Target terminal: **160 columns × 50 rows** (the layout also works from 104 × 28
+Target terminal: **200 columns × 70 rows** (the layout also works from 104 × 28
 upward; resize at any time).
 
 This first draft runs on **invented demo data only** — it does not talk to a
@@ -15,9 +15,9 @@ phone, to adb or to the heckler-agent yet. Everything is clearly marked
 # interactive demo (needs a real terminal, ~160x50)
 python3 tui/heckler_tui.py --demo
 
-# static plain-text preview, 160x50 default
+# static plain-text preview, 200x70 default
 python3 tui/heckler_tui.py --snapshot
-python3 tui/heckler_tui.py --snapshot --width 160 --height 50
+python3 tui/heckler_tui.py --snapshot --width 200 --height 70
 ```
 
 No third-party packages: Python 3.13 standard library + `curses`.
@@ -36,8 +36,9 @@ No third-party packages: Python 3.13 standard library + `curses`.
 └──────────────────────────────────────────────────────────────┴───────────────────────────┘
 ```
 
-At 160x50: header 3 rows, status stream 160x14 on top, bottom row
-analysis 117x33 left and control 43x33 right.
+At 200x70: header 3 rows, status stream 200x17 on top, bottom row
+analysis 150x50 left and control 50x50 right. The wider analysis pane adds a
+provisional READOUT line; the control pane lists the next queued steps.
 
 ## Demo keys
 
