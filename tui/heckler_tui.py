@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "1.5.1"
+TUI_VERSION = "1.5.2"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -2907,10 +2907,12 @@ class AppState:
                 xfade = float(m.get("crossfadeMs", 0) or 0) / 1000.0
             except Exception:
                 remaining, xfade = 0.0, 0.0
-            needed = test_duration_s + xfade + 15.0
+            # conservative: protocol estimate + 10 % (or at least +30 s) + crossfade guard + 30 s margin
+            est = max(test_duration_s * 1.10, test_duration_s + 30.0)
+            needed = est + xfade + 30.0
             if remaining < needed:
                 return (f"{src}: track remaining {remaining:.0f} s < needed {needed:.0f} s "
-                        f"(~{test_duration_s:.0f} s test + {xfade:.0f} s crossfade guard + 15 s margin)")
+                        f"(~{test_duration_s:.0f} s estimate + safety buffer + {xfade:.0f} s crossfade + 30 s margin)")
         return ""
 
     def _agent_cmd(self, cmd: str, extras: dict[str, str] | None = None) -> str:
