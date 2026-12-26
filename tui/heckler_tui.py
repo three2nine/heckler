@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "1.9.0"
+TUI_VERSION = "1.9.1"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -2296,6 +2296,10 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     out.append([Seg("  button: ", "dim"), Seg("overlay" if demo.is_live else "overlay (sim)", "default")])
     out.append([Seg("  capture: ", "dim"),
                 Seg("ON — listening" if demo.capture_ok else "OFF — tap-only", "capture")])
+    wifi = bool(getattr(demo, "wifi_active", False))
+    mobile = bool(getattr(demo, "mobile_active", False))
+    out.append([Seg("  Wi-Fi: ", "dim"), Seg("ON" if wifi else "OFF", "warn" if wifi else "dim")])
+    out.append([Seg("  mobile data: ", "dim"), Seg("ON" if mobile else "OFF", "warn" if mobile else "dim")])
     if demo.is_live and getattr(demo, "churn_info", ""):
         ch = demo.churn_info
         out.append([Seg("  churn: ", "dim"),
@@ -2445,7 +2449,14 @@ def build_dashboard_row(demo: DemoState, width: int) -> list[Seg]:
     phone = bool(getattr(demo, "phone_connected", not live))
     add(f"{I_PHONE} phone {I_OK if phone else I_NO}", "agent" if phone else "bad")
     sep()
-    # 2 audio app / plugin alive
+    # 2/3 network radios right after the phone link so they are always visible
+    wifi = bool(getattr(demo, "wifi_active", False))
+    add(f"{I_WIFI} Wi-Fi {'ON' if wifi else 'OFF'}", "warn" if wifi else "dim")
+    sep()
+    mobile = bool(getattr(demo, "mobile_active", False))
+    add(f"{I_SIGNAL} mobile data {'ON' if mobile else 'OFF'}", "warn" if mobile else "dim")
+    sep()
+    # 4 audio app / plugin alive
     p_src = str(getattr(demo, "probe_primary", "") or "")
     p_age = getattr(demo, "probe_age", None)
     fresh = bool(p_src) and p_age is not None and 0.0 <= float(p_age) <= 3.0
@@ -2511,13 +2522,6 @@ def build_dashboard_row(demo: DemoState, width: int) -> list[Seg]:
         add(f"{I_VOL} capture O on {I_OK}", "capture")
     else:
         add(f"{I_VOL} capture O off", "dim")
-    sep()
-    # 8/9 network radios
-    wifi = bool(getattr(demo, "wifi_active", False))
-    add(f"{I_WIFI} Wi-Fi {'on' if wifi else 'off'}", "warn" if wifi else "dim")
-    sep()
-    mobile = bool(getattr(demo, "mobile_active", False))
-    add(f"{I_SIGNAL} mobile {'on' if mobile else 'off'}", "warn" if mobile else "dim")
     sep()
     # 10 safety
     add(demo.safety_label, "good" if demo.safety_ok else "bad")
