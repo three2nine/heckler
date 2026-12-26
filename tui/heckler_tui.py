@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "1.8.1"
+TUI_VERSION = "1.8.2"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -1599,8 +1599,8 @@ class LiveState(DemoState):
 
 def make_box(title: str, lines: list[list[Seg]], width: int, height: int,
              focused: bool = False, badge: str = "", tone: str = "line") -> list[list[Seg]]:
-    bstyle = "focus" if focused else tone
-    title_style = "focus" if focused else tone
+    bstyle = "focus" if focused else ("line" if tone == "line" else tone)
+    title_style = "focus" if focused else ("title" if tone == "line" else tone)
     inner_w = width - 2
     inner_h = height - 2
 
@@ -1630,10 +1630,26 @@ def make_box(title: str, lines: list[list[Seg]], width: int, height: int,
     return rows
 
 
+def log_entry_style(entry: LogEntry) -> str:
+    """Colour log lines by logical function (same palette as their panels/headers)."""
+    if entry.level in ("WARN", "ERROR"):
+        return LEVEL_STYLE.get(entry.level, "default")
+    text_l = entry.text.lower()
+    if entry.source == "capture" or "objective gap" in text_l:
+        return "capture"
+    if entry.source == "probe" or text_l.startswith("plugin:"):
+        return "plugin"
+    if entry.source == "app_churn" or "cutout" in text_l or "audio stop" in text_l:
+        return "events"
+    if entry.source == "agent" or entry.level == "STEP":
+        return "agent"
+    return LEVEL_STYLE.get(entry.level, "default")
+
+
 def wrap_log_line(entry: LogEntry, width: int) -> list[Seg]:
     prefix = f"{fmt_time_dec(entry.t)}  {entry.level:<5} {entry.source:<7} "
     text = prefix + entry.text
-    style = LEVEL_STYLE.get(entry.level, "default")
+    style = log_entry_style(entry)
     lines = textwrap.wrap(text, width=max(10, width), break_long_words=True) or [""]
     indent = " " * min(len(prefix), max(0, width - 8))
     out: list[Seg] = []
@@ -1678,26 +1694,26 @@ def build_analysis_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     curve_w = max(12, min(58, w - 14 - 2 - 12 - 1 - 30))
 
     def metric_row(label: str, values: list[float], value: str, detail: str,
-                   vstyle: str = "default", sstyle: str = "accent") -> None:
+                   vstyle: str = "default", sstyle: str = "agent") -> None:
         chart = braille_chart(values, curve_w, rows=2)
-        out.append([Seg(f"{label:<13} ", "dim"), Seg(chart[0], sstyle),
+        out.append([Seg(f"{label:<13} ", "agent"), Seg(chart[0], sstyle),
                     Seg("  "), Seg(f"{value:<12}  ", vstyle), Seg(detail, "dim")])
         out.append([Seg(" " * 14, "dim"), Seg(chart[1], sstyle)])
 
     cpu_style = "warn" if demo.cpu_now > 85 else "default"
     metric_row(f" {I_BOLT} CPU (app)", demo.cpu_hist, f"{demo.cpu_now:.0f} %",
                f"freq {demo.freq_now:.0f}% · {1 if demo.intensities.get('cpu', 0) > 1 else 0} worker",
-               cpu_style, "warn" if demo.cpu_now > 85 else "accent")
+               cpu_style, "warn" if demo.cpu_now > 85 else "agent")
 
     mem_style = "warn" if demo.mem_now < 600 else "default"
     metric_row(f" {I_CHIP} Memory", demo.mem_hist, f"{demo.mem_now} MB",
                "available · floor 450 · swap 1.3/2.0 GB",
-               mem_style, "magenta")
+               mem_style, "agent")
 
     zone_style = "warn" if demo.zone_now >= 76 else "default"
     metric_row(f" {I_TEMP} SoC zone", demo.zone_hist, f"{demo.zone_now:.1f}°C",
                f"limit 80 · batt {demo.batt_now:.1f}°C {demo.batt_pct}%",
-               zone_style, "warn" if demo.zone_now >= 70 else "accent")
+               zone_style, "warn" if demo.zone_now >= 70 else "agent")
 
     if demo.audio_is_stopped:
         st = demo.active_audio_stop
@@ -1709,7 +1725,7 @@ def build_analysis_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         last_gap = f"last {demo.gaps[-1].duration_ms} ms @ {fmt_time_dec(demo.gaps[-1].t)}" if demo.gaps else "no gaps yet"
         audio_detail = f"{gap_txt} · {last_gap}"
         audio_val_style = "warn" if demo.gap_active else "default"
-        audio_curve_style = "good"
+        audio_curve_style = "agent"
     metric_row(f" {I_VOL} Audio", demo.dbfs_hist, f"{demo.dbfs_now:.1f} dBFS",
                audio_detail, audio_val_style, audio_curve_style)
 
@@ -1733,7 +1749,7 @@ def build_analysis_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
 
     metric_row(f" {I_DISK} Storage", demo.io_hist, f"{demo.storage_free_mb / 1024:.1f} GB free",
                f"io w {demo.io_w:.1f} / r {demo.io_r:.1f} MB",
-               "default", "accent")
+               "default", "agent")
 
     out.append([])
 
@@ -1802,7 +1818,7 @@ def build_events_lines(demo: DemoState, inner_w: int) -> tuple[list[list[Seg]], 
     note = f"{active_cut} active / {len(demo.events)} cutouts · {stops} stop{'s' if stops != 1 else ''}"
     if open_stop is not None:
         note += f" · SILENT {open_stop.duration(demo.elapsed):.1f} s"
-    head = [[Seg("  " + note, "warn" if open_stop is not None else "dim")]]
+    head = [[Seg("  " + note, "warn" if open_stop is not None else "events")]]
 
     stress_w = 9
     phase_w = min(38, max(18, w - 22 - stress_w - 24))
@@ -1823,9 +1839,9 @@ def build_events_lines(demo: DemoState, inner_w: int) -> tuple[list[list[Seg]], 
             attr = ev.attribution + ("  [undone]" if ev.undone else "")
             attr_lines = textwrap.wrap(attr, width=attr_w, break_long_words=True) or [""]
             rows.append([
-                Seg(f"{ev.id:>3}  ", "dim" if ev.undone else "accent"),
+                Seg(f"{ev.id:>3}  ", "dim" if ev.undone else "events"),
                 Seg(f"{fmt_time_dec(ev.t):<8} ", base),
-                Seg(f"{ev.source[:7]:<7} ", "dim" if ev.undone else "good"),
+                Seg(f"{ev.source[:7]:<7} ", "dim" if ev.undone else "events"),
                 Seg(f"{ev.phase[:phase_w]:<{phase_w}} ", base),
                 Seg(f"{stress_short[:stress_w]:<{stress_w}} ", "dim" if ev.undone else "warn"),
                 Seg(attr_lines[0], base),
@@ -1867,14 +1883,14 @@ def build_gaps_readout_lines(demo: DemoState, inner_w: int, max_gaps: int = 4) -
     max_gaps = max(0, max_gaps)
 
     gap_note = f"  {len(demo.gaps)} detected" if len(demo.gaps) <= max_gaps else f"  {len(demo.gaps)} detected · last {max_gaps} shown"
-    out.append([Seg(f" {I_GAP} OBJECTIVE GAPS", "capture"), Seg(gap_note, "dim")])
+    out.append([Seg(f" {I_GAP} OBJECTIVE GAPS", "capture"), Seg(gap_note, "capture" if demo.gaps else "dim")])
     if not demo.gaps:
         out.append([Seg("none detected", "dim")])
     elif max_gaps > 0:
         for g in demo.gaps[-max_gaps:]:
             out.append([
                 Seg(f"{fmt_time_dec(g.t)}  ", "dim"),
-                Seg(f"{g.duration_ms:>4} ms  ", "warn"),
+                Seg(f"{g.duration_ms:>4} ms  ", "capture"),
                 Seg(f"min {g.min_dbfs:.1f} dBFS  ", "dim"),
                 Seg(g.phase, "default"),
             ])
@@ -1900,8 +1916,8 @@ def build_gaps_readout_lines(demo: DemoState, inner_w: int, max_gaps: int = 4) -
         stop_seg = Seg("audio stops: 0   ", "dim")
     line2: list[Seg] = [
         stop_seg,
-        Seg(f"objective gaps: {len(demo.gaps)} ({demo.gaps[-1].duration_ms} ms last)   " if demo.gaps else "objective gaps: 0   ", "warn" if demo.gaps else "dim"),
-        Seg(f"cutouts: {len(demo.active_events)} active / {len(demo.events)} total", "dim"),
+        Seg(f"objective gaps: {len(demo.gaps)} ({demo.gaps[-1].duration_ms} ms last)   " if demo.gaps else "objective gaps: 0   ", "capture" if demo.gaps else "dim"),
+        Seg(f"cutouts: {len(demo.active_events)} active / {len(demo.events)} total", "events"),
     ]
     out.append(line2)
     return out
@@ -1921,10 +1937,11 @@ def _fmt_probe_metric(key: str, value) -> str:
     return f"{v:.1f}"
 
 
-def chart_table(rows: list[tuple], inner_w: int) -> list[list[Seg]]:
+def chart_table(rows: list[tuple], inner_w: int, label_style: str = "dim") -> list[list[Seg]]:
     """Thin-lined metric table: each curve sits in its own cell with explicit scale + value.
 
     rows: (label, values, value_text, detail_text, value_style, chart_style, unit)
+    label_style colours the metric names (e.g. agent teal / plugin purple).
     """
     out: list[list[Seg]] = []
     label_w = 13
@@ -1969,7 +1986,7 @@ def chart_table(rows: list[tuple], inner_w: int) -> list[list[Seg]]:
         else:
             scale = f"--{unit}"[:scale_w]
             chart = [" " * chart_w, " " * chart_w]
-        out.append(row_line(label[:label_w], scale, chart[0], value_text[:now_w], detail, vstyle=vstyle, cstyle=cstyle))
+        out.append(row_line(label[:label_w], scale, chart[0], value_text[:now_w], detail, lstyle=label_style, vstyle=vstyle, cstyle=cstyle))
         out.append(row_line("", "", chart[1], "", ""))
         out.append(thin_rule())
     return out
@@ -2087,7 +2104,7 @@ def build_probe_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
             style = "warn" if bad_metric else "plugin"
             unit = "ms" if k.endswith("Ms") else ""
             table_rows.append((short_names.get(k, k), hist, _fmt_probe_metric(k, v), notes.get(k, ""), style, style, unit))
-        out.extend(chart_table(table_rows, inner_w))
+        out.extend(chart_table(table_rows, inner_w, label_style="plugin"))
 
         # other metrics compact line
         shown_set = set(shown)
@@ -2102,7 +2119,7 @@ def build_probe_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
             out.append([Seg(f" {I_GAP} plugin events", "plugin"), Seg(f"  last {min(4, len(pevs))} of {len(pevs)}", "dim")])
             for ev in pevs[-4:]:
                 et = str(ev.get("type") or "event")
-                style = "warn" if et in ("underrun", "sink_error", "codec_error", "player_error", "load_error", "output_lost") else "default"
+                style = "warn" if et in ("underrun", "sink_error", "codec_error", "player_error", "load_error", "output_lost") else "plugin"
                 out.append([
                     Seg(f"  #{ev.get('id', '?')} ", "dim"),
                     Seg(f"{et}  ", style),
@@ -2128,17 +2145,17 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
 
     head(f"{I_PLAY} RUN")
     if demo.running:
-        key("space", "report cutout")
-        key(",", "audio has stopped")
-        key(".", "audio has continued")
-        key("u", "undo last cutout")
-        key("`", "delete last event (cutout/stop)")
+        key("space", "report cutout", "events")
+        key(",", "audio has stopped", "events")
+        key(".", "audio has continued", "events")
+        key("u", "undo last cutout", "events")
+        key("`", "delete last event (cutout/stop)", "events")
         key("s", "stop run" + (" — press s again!" if stop_armed else " (2 taps)"),
             "warn" if stop_armed else "default")
     elif demo.is_live:
-        key("a", "start auto test (no app churn)", "accent")
-        key("A", "start auto test (with app churn)", "accent")
-        key("m", "start manual session", "accent")
+        key("a", "start auto test (no app churn)", "agent")
+        key("A", "start auto test (with app churn)", "agent")
+        key("m", "start manual session", "agent")
         out.append([Seg("  run finished: " + (demo.finish_reason or "stopped"), "dim")])
     else:
         key("r", "restart demo", "accent")
@@ -2146,13 +2163,13 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     if not demo.is_live:
         key("p", "pause / resume demo" + (" [paused]" if demo.paused else ""))
     else:
-        key("p", "probe view" + (" [on]" if probe_view else " [off]"), "accent" if probe_view else "default")
+        key("p", "probe view" + (" [on]" if probe_view else " [off]"), "plugin")
     key("f", "freeze view" + (" [frozen]" if frozen else ""))
     key("t", "key repeat test")
     if demo.is_live:
-        key("b", "prepare player (plugin: play + bg off)", "accent")
-        key("c", "toggle app churn (monitor / run)", "accent" if getattr(demo, "churn_info", "").startswith(("ON", "ARMED")) else "default")
-        key("o", "toggle objective gap capture (ADB)", "capture" if demo.capture_ok else "default")
+        key("b", "prepare player (plugin: play + bg off)", "plugin")
+        key("c", "toggle app churn (monitor / run)", "events")
+        key("o", "toggle objective gap capture (ADB)", "capture")
     key("n", "add note (command)")
     key(":", "command line")
     out.append([])
@@ -2213,12 +2230,12 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     if demo.is_live and getattr(demo, "churn_info", ""):
         ch = demo.churn_info
         out.append([Seg("  churn: ", "dim"),
-                    Seg(ch[:max(12, inner_w - 9)], "good" if ch.startswith(("ON", "ARMED")) else "dim")])
+                    Seg(ch[:max(12, inner_w - 9)], "events" if ch.startswith(("ON", "ARMED")) else "dim")])
     if demo.is_live:
         if demo.connection_error:
             out.append([Seg("  link: ", "dim"), Seg("ERROR " + demo.connection_error[:max(10, inner_w - 12)], "bad")])
         else:
-            out.append([Seg("  link: ", "dim"), Seg("live via adb (iMac)", "good")])
+            out.append([Seg("  link: ", "dim"), Seg("live via adb (iMac)", "agent")])
     else:
         out.append([Seg("  link: ", "dim"), Seg("mock adb bridge", "default")])
     return out
@@ -2253,8 +2270,8 @@ def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
         ("  │  ", "line"), (timing, "default"),
         ("  │  elapsed ", "dim"), (fmt_time(demo.elapsed), "default"),
         (" / ", "dim"), (fmt_time(demo.budget_s), "default"),
-        ("  │  cutouts ", "dim"), (str(len(demo.active_events)), "good"),
-        ("  │  gaps ", "dim"), (str(len(demo.gaps)), "warn" if demo.gaps else "dim"),
+        ("  │  cutouts ", "dim"), (str(len(demo.active_events)), "events"),
+        ("  │  gaps ", "dim"), (str(len(demo.gaps)), "capture" if demo.gaps else "dim"),
         ("  │  seed ", "dim"), ("4242", "default"),
     ]
     if demo.audio_is_stopped:
@@ -2371,8 +2388,8 @@ def build_header_wide(demo: DemoState, width: int, frozen: bool) -> list[list[Se
         ("  │  ", "line"), (timing, "default"),
         ("  │  elapsed ", "dim"), (fmt_time(demo.elapsed), "default"),
         (" / ", "dim"), (fmt_time(demo.budget_s), "default"),
-        ("  │  cutouts ", "dim"), (str(len(demo.active_events)), "good"),
-        ("  │  gaps ", "dim"), (str(len(demo.gaps)), "warn" if demo.gaps else "dim"),
+        ("  │  cutouts ", "dim"), (str(len(demo.active_events)), "events"),
+        ("  │  gaps ", "dim"), (str(len(demo.gaps)), "capture" if demo.gaps else "dim"),
         ("  │  seed ", "dim"), ("4242" if not demo.is_live else "—", "default"),
     ]
     if demo.audio_is_stopped:
@@ -2396,7 +2413,7 @@ def build_header_wide(demo: DemoState, width: int, frozen: bool) -> list[list[Se
         if demo.connection_error:
             v3 += [Seg("agent link ERROR ", "bad"), Seg(demo.connection_error[:40], "dim")]
         else:
-            v3 += [Seg(f"{I_OK} agent link OK", "good")]
+            v3 += [Seg(f"{I_OK} agent link OK", "agent")]
         v3.append(Seg("  │  ", "line"))
         probes = getattr(demo, "probes_raw", None) or {}
         p_src = getattr(demo, "probe_primary", "")
@@ -2410,12 +2427,12 @@ def build_header_wide(demo: DemoState, width: int, frozen: bool) -> list[list[Se
             play_ok = int(m.get("playReady", 0) or 0) == 1
             bg_ok = int(m.get("preflightBackground", 0) or 0) == 1
             rem = _fmt_probe_metric("remainingMs", m.get("remainingMs", 0))
-            v3 += [Seg(f"{I_HEART} {p_src} {p_age:.1f}s", "good" if p_age <= 3 else "warn"),
+            v3 += [Seg(f"{I_HEART} {p_src} {p_age:.1f}s", "plugin" if p_age <= 3 else "warn"),
                    Seg("  play " + ("OK" if play_ok else "NO"), "good" if play_ok else "bad"),
                    Seg("  bg " + ("OK" if bg_ok else "NO"), "good" if bg_ok else "bad"),
-                   Seg(f"  rem {rem}", "dim")]
+                   Seg(f"  rem {rem}", "plugin")]
         else:
-            v3 += [Seg(f"{I_HEART} plugin —", "dim")]
+            v3 += [Seg(f"{I_HEART} plugin —", "plugin")]
         v3.append(Seg("  │  ", "line"))
         if demo.capture_ok:
             v3 += [Seg(f"{I_VOL} OBJECTIVE GAP CAPTURE: ON — listening", "capture")]
@@ -2462,22 +2479,23 @@ def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     rows = [
         (f" {I_BOLT} CPU app", demo.cpu_hist, f"{demo.cpu_now:.0f} %",
          f"freq {demo.freq_now:.0f}% · {1 if demo.intensities.get('cpu', 0) > 1 else 0} wrk", cpu_style,
-         "warn" if demo.cpu_now > 85 else "accent", "%"),
+         "warn" if demo.cpu_now > 85 else "agent", "%"),
         (f" {I_CHIP} Memory", demo.mem_hist, f"{demo.mem_now} MB",
-         "avail · floor 450 MB", mem_style, "magenta", "MB"),
+         "avail · floor 450 MB", mem_style, "agent", "MB"),
         (f" {I_TEMP} SoC zone", demo.zone_hist, f"{demo.zone_now:.1f}°C",
          f"lim 80 · bat {demo.batt_now:.1f}°C {demo.batt_pct}%", zone_style,
-         "warn" if demo.zone_now >= 70 else "accent", "°C"),
+         "warn" if demo.zone_now >= 70 else "agent", "°C"),
         (f" {I_VOL} App audio", demo.dbfs_hist, f"{demo.dbfs_now:.1f}dB",
-         audio_detail.replace("last gap ", "gap ").replace("no gaps yet", "no gaps yet"), audio_vstyle, audio_cstyle, "dB"),
+         audio_detail.replace("last gap ", "gap ").replace("no gaps yet", "no gaps yet"), audio_vstyle,
+         "bad" if demo.audio_is_stopped else "agent", "dB"),
         (f" {I_DISK} Storage IO", demo.io_hist, f"{demo.io_w:.1f} MB",
-         f"free {demo.storage_free_mb / 1024:.1f}GB · r {demo.io_r:.0f}MB", "default", "accent", "MB"),
+         f"free {demo.storage_free_mb / 1024:.1f}GB · r {demo.io_r:.0f}MB", "default", "agent", "MB"),
     ]
-    out.extend(chart_table(rows, inner_w))
+    out.extend(chart_table(rows, inner_w, label_style="agent"))
     out.append([])
     # objective gaps live in the AGENT window
     gap_note = f"  {len(demo.gaps)} detected" if len(demo.gaps) <= 2 else f"  {len(demo.gaps)} detected · last 2 shown"
-    out.append([Seg(f" {I_GAP} OBJECTIVE GAPS", "capture"), Seg(gap_note, "warn" if demo.gaps else "dim")])
+    out.append([Seg(f" {I_GAP} OBJECTIVE GAPS", "capture"), Seg(gap_note, "capture" if demo.gaps else "dim")])
     if not demo.gaps:
         if not demo.capture_ok:
             out.append([Seg("  none — capture is OFF (tap-only); enable objective gap capture on the phone to detect audible dropouts", "warn")])
@@ -2488,8 +2506,8 @@ def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     else:
         for g in demo.gaps[-2:]:
             out.append([
-                Seg(f"  {fmt_time_dec(g.t)}  ", "dim"),
-                Seg(f"{g.duration_ms:>4} ms  ", "warn"),
+                Seg(f"  {fmt_time_dec(g.t)}  ", "capture"),
+                Seg(f"{g.duration_ms:>4} ms  ", "capture"),
                 Seg(f"min {g.min_dbfs:.1f} dBFS  ", "dim"),
                 Seg(g.phase, "default"),
             ])
@@ -2545,25 +2563,25 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
 
     head(left, f"{I_PLAY} RUN")
     if demo.running:
-        key(left, "space", "report cutout")
-        key(left, ",", "audio stopped")
-        key(left, ".", "audio continued")
-        key(left, "u", "undo last cutout")
-        key(left, "`", "delete last event")
+        key(left, "space", "report cutout", "events")
+        key(left, ",", "audio stopped", "events")
+        key(left, ".", "audio continued", "events")
+        key(left, "u", "undo last cutout", "events")
+        key(left, "`", "delete last event", "events")
         key(left, "s", "stop run" + (" — press s again!" if stop_armed else " (2 taps)"),
             "warn" if stop_armed else "default")
     elif demo.is_live:
-        key(left, "a", "start auto test (no app churn)", "accent")
-        key(left, "A", "start auto test (with app churn)", "accent")
-        key(left, "m", "start manual session", "accent")
+        key(left, "a", "start auto test (no app churn)", "agent")
+        key(left, "A", "start auto test (with app churn)", "agent")
+        key(left, "m", "start manual session", "agent")
         left.append([Seg("  " + ("finished: " + (demo.finish_reason or "stopped") if demo.finished else "idle — no active run"), "dim")])
     else:
         key(left, "r", "restart demo", "accent")
         left.append([Seg("  finished: " + (demo.finish_reason or "stopped"), "dim")])
     if demo.is_live:
-        key(left, "b", "prepare player (play+bg off)", "accent")
-        key(left, "c", "toggle app churn (monitor / run)", "accent" if getattr(demo, "churn_info", "").startswith(("ON", "ARMED")) else "default")
-        key(left, "o", "toggle objective gap capture (ADB)", "capture" if demo.capture_ok else "default")
+        key(left, "b", "prepare player (play+bg off)", "plugin")
+        key(left, "c", "toggle app churn (monitor / run)", "events")
+        key(left, "o", "toggle objective gap capture (ADB)", "capture")
     else:
         key(left, "p", "pause / resume demo" + (" [paused]" if demo.paused else ""))
     key(left, "f", "freeze view" + (" [frozen]" if frozen else ""))
@@ -2573,7 +2591,7 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
     left.append([])
     head(left, f"{I_COGS} VIEW")
     if demo.is_live:
-        key(left, "p", "toggle probe view (narrow)")
+        key(left, "p", "toggle probe view (narrow)", "plugin")
     key(left, "tab", "cycle focus status/analysis/events")
     key(left, "↑ ↓", "scroll focused pane")
     key(left, "pgup/pgdn", "page scroll")
@@ -2622,12 +2640,12 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
                   Seg("ON — listening" if demo.capture_ok else "OFF — tap-only", "capture")])
     if demo.is_live and getattr(demo, "churn_info", ""):
         ch = demo.churn_info
-        right.append([Seg("  churn: ", "dim"), Seg(ch[:max(12, colw2 - 9)], "good" if ch.startswith(("ON", "ARMED")) else "dim")])
+        right.append([Seg("  churn: ", "dim"), Seg(ch[:max(12, colw2 - 9)], "events" if ch.startswith(("ON", "ARMED")) else "dim")])
     if demo.is_live:
         if demo.connection_error:
             right.append([Seg("  link: ", "dim"), Seg("ERROR " + demo.connection_error[:max(10, colw2 - 12)], "bad")])
         else:
-            right.append([Seg("  link: ", "dim"), Seg("live via adb", "good")])
+            right.append([Seg("  link: ", "dim"), Seg("live via adb", "agent")])
     else:
         right.append([Seg("  link: ", "dim"), Seg("mock adb bridge", "default")])
     # threshold readout moved here from the removed GAPS & READOUT box
@@ -2673,16 +2691,16 @@ def compose_wide_frame(demo: DemoState, width: int, height: int, *,
         visible_top = rows_top[max(0, end - inner_top_h):end]
         badge_top = f"scroll -{sc}"
     status_box = make_box(f" {I_LIST} STATUS — event stream", visible_top, width, top_h,
-                          focused=(focus == "status"), badge=badge_top, tone="status")
+                          focused=(focus == "status"), badge=badge_top)
 
     # middle left: AGENT device/phone telemetry + objective gaps | middle right: PLUGIN telemetry
     agent_lines = build_agent_wide_lines(demo, left_w - 2)
     agent_box = make_box(f" {I_CHIP} AGENT — phone / device telemetry · gap capture", agent_lines, left_w, middle_h,
-                         focused=(focus == "analysis"), tone="agent")
+                         focused=(focus == "analysis"))
     plugin_lines = build_probe_lines(demo, right_w - 2)
     plugin_badge = "live" if getattr(demo, "probe_primary", "") else "no source"
     plugin_box = make_box(f" {I_HEART} PLUGIN — heckler-plugin telemetry", plugin_lines, right_w, middle_h,
-                          focused=False, badge=plugin_badge, tone="plugin")
+                          focused=False, badge=plugin_badge)
 
     # bottom left: EVENTS (cutouts / audio stops) full height; gaps now live in AGENT
     inner_left_w = left_w - 2
@@ -2698,7 +2716,7 @@ def compose_wide_frame(demo: DemoState, width: int, height: int, *,
         visible_ev = ev_rows[max(0, end - body_cap):end]
         badge_events = f"scroll -{sc}"
     events_box = make_box(f" {I_HAND} EVENTS — cutouts / audio stop", ev_head + visible_ev, left_w, events_h,
-                          focused=(focus == "events"), badge=badge_events, tone="events")
+                          focused=(focus == "events"), badge=badge_events)
     left_rows = events_box
 
     # bottom right: CONTROL in two sub-columns
@@ -2707,8 +2725,7 @@ def compose_wide_frame(demo: DemoState, width: int, height: int, *,
                                              frozen=frozen, stop_armed=stop_armed, history=history,
                                              probe_view=probe_view)
     control_box = make_box(f" {I_KEYB} CONTROL", control_lines, right_w, bottom_h,
-                           focused=command_mode, badge="keys" if not command_mode else "input",
-                           tone="control")
+                           focused=command_mode, badge="keys" if not command_mode else "input")
 
     body: list[list[Seg]] = list(status_box)
     for y in range(middle_h):
@@ -2755,7 +2772,7 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
         visible_top = rows_top[start:end]
         badge_top = f"scroll -{sc}"
     status_box = make_box(f" {I_LIST} STATUS — event stream", visible_top, width, top_h,
-                          focused=(focus == "status"), badge=badge_top, tone="status")
+                          focused=(focus == "status"), badge=badge_top)
 
     # --- left column top: analysis (telemetry / thresholds / combinations) or probe view ---
     inner_left_w = left_w - 2
@@ -2771,8 +2788,7 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
     badge_analysis = "scroll " + str(analysis_scroll) if analysis_scroll > 0 else ""
     analysis_box = make_box(analysis_title,
                             analysis_lines, left_w, analysis_h,
-                            focused=(focus == "analysis"), badge=badge_analysis,
-                            tone="plugin" if (probe_view and demo.is_live) else "agent")
+                            focused=(focus == "analysis"), badge=badge_analysis)
 
     # --- left column middle: dedicated cutout events / audio stop window ---
     ev_head, ev_rows = build_events_lines(demo, inner_left_w)
@@ -2789,14 +2805,14 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
         badge_events = f"scroll -{sc}"
     events_lines = ev_head + visible_ev
     events_box = make_box(f" {I_HAND} EVENTS — cutouts / audio stop", events_lines, left_w, events_h,
-                          focused=(focus == "events"), badge=badge_events, tone="events")
+                          focused=(focus == "events"), badge=badge_events)
 
     # --- left column bottom: objective gaps + readout (fixed at bottom-left) ---
     # reserve room in the gaps pane for gap title, blank separator, readout title, readout lines
     has_readout_parts = any(r.confirmed for r in demo.thresholds) or any(not r.confirmed and "in progress" in r.outcome for r in demo.thresholds)
     gap_cap = max(0, (gaps_h - 2) - (4 + (1 if has_readout_parts else 0)))
     gaps_lines = build_gaps_readout_lines(demo, inner_left_w, max_gaps=gap_cap)
-    gaps_box = make_box(f" {I_GAP} GAPS & READOUT", gaps_lines, left_w, gaps_h, tone="agent")
+    gaps_box = make_box(f" {I_GAP} GAPS & READOUT", gaps_lines, left_w, gaps_h)
 
     left_rows = analysis_box + events_box + gaps_box
 
@@ -2806,8 +2822,7 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
                                         frozen=frozen, stop_armed=stop_armed, history=history,
                                         probe_view=probe_view)
     control_box = make_box(f" {I_KEYB} CONTROL", control_lines, control_w, bottom_h,
-                           focused=command_mode, badge="keys" if not command_mode else "input",
-                           tone="control")
+                           focused=command_mode, badge="keys" if not command_mode else "input")
 
     body: list[list[Seg]] = list(status_box)
     for y in range(bottom_h):

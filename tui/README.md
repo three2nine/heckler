@@ -197,23 +197,31 @@ Wide layout at 220x70 (>= 190x60):
   **OBJECTIVE GAP CAPTURE: ON — listening** or **OFF — tap-only** in the
   dedicated capture colour (dragonPink)
 - STATUS event stream 220x7 full width (white border)
-- two side-by-side telemetry boxes 110x35 each, colour-grouped:
-  - **AGENT** (teal border/title): a full-width capture banner at the top
-    (pink ON / dark-pink OFF / red GAP ACTIVE), CPU, memory, SoC zone, app
-    audio, storage I/O curves, then **OBJECTIVE GAPS** in the capture colour
-    (count + last gaps), thresholds and combinations
-  - **PLUGIN** (purple border/title): source/seq/age, state/labels, preflight
-    line, metric curves in the same thin-lined table, other metrics and plugin
-    events
-- bottom 220x25: left **EVENTS** (orange, full height) for cutouts and audio
-  stops; right **CONTROL** (green, two sub-columns) for keys, command,
-  up-next, history, status (capture state, reproducible/in-progress readout)
+- two side-by-side telemetry boxes 110x35 each:
+  - **AGENT**: a full-width capture banner at the top (pink ON / dark-pink
+    OFF / red GAP ACTIVE), CPU, memory, SoC zone, app audio, storage I/O
+    curves, then **OBJECTIVE GAPS** (count + last gaps), thresholds and
+    combinations
+  - **PLUGIN**: source/seq/age, state/labels, preflight line, metric curves in
+    the same thin-lined table, other metrics and plugin events
+- bottom 220x25: left **EVENTS** (full height) for cutouts and audio stops;
+  right **CONTROL** (two sub-columns) for keys, command, up-next, history,
+  status (capture state, reproducible/in-progress readout)
 - the separate GAPS & READOUT box is gone in the wide layout: objective gaps
   live in AGENT, cutouts/audio stops in EVENTS, threshold readout in CONTROL
 
-Colour grouping: boxes that belong to the same component share a border/title
-colour — AGENT = teal, PLUGIN = purple, EVENTS = orange, CONTROL = green,
-STATUS = white. Semantic warn/error/badge colours stay independent.
+Colour coding is by logical function across windows, not by decorative window
+frames (all box borders stay neutral; focused box is white):
+- **capture (dragonPink)**: header gap-capture status, AGENT capture banner and
+  OBJECTIVE GAPS section/gap rows, CONTROL capture status, `o` key, capture log
+  lines (GAP ACTIVE banner turns red as an alarm)
+- **events (dragonOrange)**: header cutout count, EVENTS header/cutout rows,
+  cutout/audio-stop/app-churn log lines, cutout keys `space , . u \`` and `c`
+- **plugin (dragonPurple)**: header plugin status, PLUGIN content/curves and
+  events, `b` (prepare player) and `p` (probe view) keys, probe log lines
+- **agent (teal/blue)**: header agent link, AGENT telemetry labels/curves,
+  start keys `a`/`A`/`m`, agent STEP log lines
+- semantic green/yellow/red stay reserved for OK/warning/error states
 
 The compact (pre-1.5) layout with `p` toggling ANALYSIS/PROBE is still used on
 smaller terminals.
