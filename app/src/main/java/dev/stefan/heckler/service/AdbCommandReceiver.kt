@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import dev.stefan.heckler.engine.Engine
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * adb-extractable results and optional adb control. The receiver is exported so `adb shell am
@@ -50,6 +52,10 @@ class AdbCommandReceiver : BroadcastReceiver() {
             when (cmd) {
                 "ping" -> "pong"
                 "state" -> Engine.stateForAdb()
+                "snapshot" -> JSONObject()
+                    .put("state", JSONObject(Engine.stateForAdb()))
+                    .put("events", JSONArray(Engine.eventsForAdb()))
+                    .toString()
                 "report" -> Engine.reportJsonFor(null) ?: "{\"error\":\"no report yet\"}"
                 "events" -> Engine.eventsForAdb()
                 "thresholds" -> Engine.thresholdsForAdb()
@@ -68,7 +74,7 @@ class AdbCommandReceiver : BroadcastReceiver() {
                     Control.disableCapture(ctx)
                     "capture stopped"
                 }
-                else -> "unknown cmd '$cmd'. supported: ping, state, report, events, thresholds, telemetry, start_manual, start_auto, stop, tap, undo, audio_stop, audio_continue, capture_stop"
+                else -> "unknown cmd '$cmd'. supported: ping, state, snapshot, report, events, thresholds, telemetry, start_manual, start_auto, stop, tap, undo, audio_stop, audio_continue, capture_stop"
             }
         } catch (t: Throwable) {
             "error: ${t.javaClass.simpleName}: ${t.message}"

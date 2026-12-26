@@ -3,6 +3,7 @@ package dev.stefan.heckler.engine
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
@@ -1066,9 +1067,11 @@ object Engine {
         val step = currentStep
         val tMs = if (running) (now - runStartMono).coerceAtLeast(0L) else lastDurationMs
         val o = JSONObject()
-        o.put("app", "heckler")
+        o.put("app", "heckler-agent")
         o.put("version", BuildConfig.VERSION_NAME)
         o.put("package", appCtx.packageName)
+        o.put("device", JSONObject().put("manufacturer", Build.MANUFACTURER).put("model", Build.MODEL)
+            .put("release", Build.VERSION.RELEASE).put("sdkInt", Build.VERSION.SDK_INT))
         o.put("sequence", ++stateSeq)
         o.put("updatedAtWallMs", System.currentTimeMillis())
         o.put("updatedAtMonoNanos", SystemClock.elapsedRealtimeNanos())
@@ -1132,7 +1135,8 @@ object Engine {
         } ?: JSONObject.NULL)
         o.put("events", evObj)
         o.put("objectiveGaps", JSONObject().put("count", gaps.size).put("last", gaps.lastOrNull()?.let { g ->
-            JSONObject().put("tStartMs", g.tStartMs).put("durationMs", g.durationMs).put("phaseText", g.phaseText)
+            JSONObject().put("tStartMs", g.tStartMs).put("tEndMs", g.tEndMs).put("durationMs", g.durationMs)
+                .put("minDbfs", round1(g.minDbfs)).put("phaseText", g.phaseText)
         } ?: JSONObject.NULL))
         val openStop = activeAudioStop()
         o.put("audioStopActive", openStop != null)
