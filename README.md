@@ -16,7 +16,7 @@ Standalone, universal, non-root. Name always lowercase: **heckler**.
 
 - **heckler-agent** — the Android app in `app/` (executes runs, stress modules, watchdogs, overlay buttons, gap capture, local log).
 - **heckler-tui** — host-side terminal dashboard/controller in `tui/` (draft with demo data; see `tui/README.md`).
-- **heckler-plugin** — optional in-app probe for your own audio app (planned).
+- **heckler-plugin** — optional in-app telemetry probe for your own audio app (implemented in nocturne debug builds; sends 1 Hz packets to the agent via broadcast action `dev.stefan.heckler.PROBE` with extras `source` and `payload`, included in agent `snapshot` under `probes`).
 
 ---
 

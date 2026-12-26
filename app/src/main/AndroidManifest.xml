@@ -68,5 +68,13 @@
                 <action android:name="dev.stefan.heckler.CMD" />
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name=".service.ProbeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="dev.stefan.heckler.PROBE" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

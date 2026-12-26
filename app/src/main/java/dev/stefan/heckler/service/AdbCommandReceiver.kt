@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import dev.stefan.heckler.engine.Engine
+import dev.stefan.heckler.engine.ProbeStore
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -55,6 +56,7 @@ class AdbCommandReceiver : BroadcastReceiver() {
                 "snapshot" -> JSONObject()
                     .put("state", JSONObject(Engine.stateForAdb()))
                     .put("events", JSONArray(Engine.eventsForAdb()))
+                    .put("probes", ProbeStore.snapshot())
                     .toString()
                 "report" -> Engine.reportJsonFor(null) ?: "{\"error\":\"no report yet\"}"
                 "events" -> Engine.eventsForAdb()

@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "1.3.0"
+TUI_VERSION = "1.4.0"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -953,6 +953,18 @@ class LiveState(DemoState):
         self._prev_title = ""
         self._prev_running = False
         self._last_tel_seq: int | None = None
+        # heckler-plugin probe state (from snapshot.probes)
+        self.probes_raw: dict = {}
+        self.probe_events: list[dict] = []
+        self._seen_probe_event_keys: set[str] = set()
+        self.probe_hist: dict[str, dict[str, list[float]]] = {}
+        self.probe_last_seq: dict[str, int] = {}
+        self.probe_primary: str = ""
+        self.probe_age: float | None = None
+        self.probe_underruns: int = 0
+        self.probe_buffer_ms: float = 0.0
+        self.probe_state: str = ""
+        self.probe_labels: dict = {}
 
     def _reset_run(self) -> None:
         self.events = []
@@ -1170,6 +1182,76 @@ class LiveState(DemoState):
                 pass
             self._seen_gap_count = gcount
 
+        # heckler-plugin probe sources (from snapshot.probes)
+        probes = snapshot.get("probes") or {}
+        if not isinstance(probes, dict):
+            probes = {}
+        self.probes_raw = probes
+        if not probes:
+            self.probe_primary = ""
+            self.probe_age = None
+            self.probe_underruns = 0
+            self.probe_buffer_ms = 0.0
+            self.probe_state = ""
+            self.probe_labels = {}
+            self.beat_hist = []
+        else:
+            src_names = sorted(probes.keys())
+            primary = src_names[0]
+            self.probe_primary = primary
+            info = probes.get(primary) or {}
+            last_pkt = info.get("last") or {}
+            if not isinstance(last_pkt, dict):
+                last_pkt = {}
+            metrics = last_pkt.get("metrics") or {}
+            labels = last_pkt.get("labels") or {}
+            if not isinstance(metrics, dict):
+                metrics = {}
+            if not isinstance(labels, dict):
+                labels = {}
+            seq = self._inum(last_pkt.get("seq"), -1)
+            if self.probe_last_seq.get(primary) != seq:
+                self.probe_last_seq[primary] = seq
+                h = self.probe_hist.setdefault(primary, {})
+                for k, v in metrics.items():
+                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                        arr = h.setdefault(str(k), [])
+                        arr.append(float(v))
+                        if len(arr) > 80:
+                            del arr[:-80]
+            age_ms = self._fnum(info.get("ageMs"), -1.0)
+            self.probe_age = age_ms / 1000.0 if age_ms >= 0 else None
+            self.probe_underruns = self._inum(metrics.get("underrunCount"))
+            self.probe_buffer_ms = self._fnum(metrics.get("bufferedAheadMs"))
+            self.probe_state = str(labels.get("stateLabel") or metrics.get("state") or "")
+            self.probe_labels = labels
+            if self.probe_age is not None:
+                self.beat_hist.append(self.probe_age)
+                if len(self.beat_hist) > 80:
+                    del self.beat_hist[:-80]
+            # accumulate probe events for every source, dedupe by id/ts, mirror into status stream
+            for src in src_names:
+                inf = probes.get(src) or {}
+                for ev in (inf.get("events") or []):
+                    if not isinstance(ev, dict):
+                        continue
+                    if ev.get("id") is not None:
+                        key = f"{src}:id:{ev.get('id')}"
+                    else:
+                        key = f"{src}:ts:{ev.get('monoNanos')}:{ev.get('type')}:{str(ev.get('detail'))[:40]}"
+                    if key in self._seen_probe_event_keys:
+                        continue
+                    self._seen_probe_event_keys.add(key)
+                    e = dict(ev)
+                    e["source"] = src
+                    self.probe_events.append(e)
+                    if len(self.probe_events) > 200:
+                        del self.probe_events[:-200]
+                    etype = str(ev.get("type") or "event")
+                    detail = str(ev.get("detail") or "")
+                    lvl = "WARN" if etype in ("underrun", "sink_error", "codec_error", "player_error", "load_error", "output_lost") else "PROBE"
+                    self.add_log(lvl, "probe", f"{src} {etype}: {detail}")
+
 
 # ---------------------------------------------------------------------------
 # layout: frame = list of rows, each row = list of Seg
@@ -1291,7 +1373,17 @@ def build_analysis_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
                audio_detail, audio_val_style, audio_curve_style)
 
     if demo.is_live:
-        metric_row(f" {I_HEART} Probe", [], "—", "probe not connected (heckler-plugin later)", "dim", "dim")
+        p_src = getattr(demo, "probe_primary", "")
+        p_age = getattr(demo, "probe_age", None)
+        if p_src and p_age is not None:
+            p_style = "good" if p_age <= 3.0 else "warn"
+            metric_row(
+                f" {I_HEART} Probe", getattr(demo, "beat_hist", []), f"{p_age:.1f} s",
+                f"{p_src} · ur {getattr(demo, 'probe_underruns', 0)} · buf {getattr(demo, 'probe_buffer_ms', 0.0):.0f} ms · p probe view",
+                p_style, p_style,
+            )
+        else:
+            metric_row(f" {I_HEART} Probe", [], "—", "no plugin source (heckler-plugin not sending)", "dim", "dim")
     else:
         beat_style = "warn" if demo.probe_last > 1.05 else "good"
         metric_row(f" {I_HEART} Probe", [v * 10.0 for v in demo.beat_hist], f"{demo.probe_last:.2f} s",
@@ -1474,9 +1566,141 @@ def build_gaps_readout_lines(demo: DemoState, inner_w: int, max_gaps: int = 4) -
     return out
 
 
+def _fmt_probe_metric(key: str, value) -> str:
+    try:
+        v = float(value)
+    except Exception:
+        return str(value)
+    if key in ("remainingMs", "positionMs", "durationMs"):
+        return f"{v / 1000.0:.1f} s"
+    if key.endswith("Ms"):
+        return f"{v:.0f} ms"
+    if abs(v - round(v)) < 1e-6:
+        return str(int(round(v)))
+    return f"{v:.1f}"
+
+
+def build_probe_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
+    """Full plugin telemetry view (heckler-plugin packets received through the agent)."""
+    out: list[list[Seg]] = []
+    w = max(40, inner_w)
+    probes = getattr(demo, "probes_raw", None) or {}
+    if not probes:
+        out.append([Seg(f" {I_HEART} PROBE — plugin telemetry", "title")])
+        out.append([Seg(" no plugin source connected", "warn")])
+        out.append([Seg(" heckler-plugin sends packets to agent action dev.stefan.heckler.PROBE", "dim")])
+        return out
+
+    src_names = sorted(probes.keys())
+    for idx, src in enumerate(src_names[:2]):
+        info = probes.get(src) or {}
+        last = info.get("last") or {}
+        if not isinstance(last, dict):
+            last = {}
+        metrics = last.get("metrics") or {}
+        labels = last.get("labels") or {}
+        if not isinstance(metrics, dict):
+            metrics = {}
+        if not isinstance(labels, dict):
+            labels = {}
+        age_ms = info.get("ageMs", -1)
+        try:
+            age_s = float(age_ms) / 1000.0
+        except Exception:
+            age_s = -1.0
+        stale = age_s < 0 or age_s > 3.0
+        health_style = "good" if not stale else "warn"
+        seq = info.get("lastSeq", last.get("seq", "?"))
+        out.append([
+            Seg(f" {I_HEART} {src}", "title"),
+            Seg(f"  seq {seq} · age {age_s:.1f} s · pkts {info.get('packets', 0)} · bad {info.get('badPackets', 0)}",
+                health_style),
+        ])
+        parts: list[tuple[str, str]] = []
+        st_label = labels.get("stateLabel") or str(metrics.get("state", "?"))
+        parts.append((f"state {st_label}", "good" if int(metrics.get("playReady", 0) or 0) == 1 else "warn"))
+        if labels.get("source"):
+            parts.append((f"src {labels.get('source')}", "dim"))
+        if int(metrics.get("playing", 0) or 0) == 1:
+            parts.append(("playing", "good"))
+        if labels.get("title"):
+            parts.append((f"title {labels.get('title')}", "default"))
+        if labels.get("artist"):
+            parts.append((f"· {labels.get('artist')}", "dim"))
+        if labels.get("radioName"):
+            parts.append((f"radio {labels.get('radioName')}", "default"))
+        if labels.get("track"):
+            parts.append((f"file {labels.get('track')}", "dim"))
+        line_segs: list[Seg] = []
+        for i, (txt, sty) in enumerate(parts):
+            line_segs.append(Seg(("  " if i else "") + txt, sty))
+        out.append(line_segs)
+        # timing / preflight line
+        rem = _fmt_probe_metric("remainingMs", metrics.get("remainingMs", 0))
+        xfade = float(metrics.get("crossfadeMs", 0) or 0) / 1000.0
+        pf_play = int(metrics.get("playReady", 0) or 0) == 1
+        pf_bg = int(metrics.get("preflightBackground", 0) or 0) == 1
+        pre: list[Seg] = [
+            Seg(f" preflight playing {'OK' if pf_play else 'NO'}", "good" if pf_play else "bad"),
+            Seg("  background " + ("OK" if pf_bg else "NO"), "good" if pf_bg else "bad"),
+            Seg(f"  remaining {rem}  crossfade {xfade:.0f}s  repeatOne {int(metrics.get('repeatOne', 0) or 0)}  queue {int(metrics.get('queueIndex', 0) or 0) + 1}/{int(metrics.get('queueCount', 0) or 0)}", "dim"),
+        ]
+        out.append(pre)
+        if not pf_bg:
+            out.append([Seg(
+                f"   bg: waveform={metrics.get('waveformDecoding', '?')} analysis={metrics.get('analysisRunning', '?')} "
+                f"meta={metrics.get('metaActive', '?')} search={metrics.get('searchIndexing', '?')} cache={metrics.get('cacheFillRunning', '?')} "
+                f"| settings scanWhilePlaying={metrics.get('scanWhilePlaying', '?')} scanOthers={metrics.get('scanOthers', '?')} songJump={metrics.get('songJumpEnabled', '?')}",
+                "warn")])
+
+        # metric curves (generic; prioritized audio-relevant metrics)
+        prio = ["bufferedAheadMs", "underrunCount", "bufferingEvents", "playerErrorCount", "sinkErrorCount",
+                "codecErrorCount", "bgBusy", "audioFocus", "localCrossfading"]
+        present = [k for k in prio if k in metrics]
+        if not present:
+            present = [k for k in metrics.keys() if k not in ("seq",)][:4]
+        max_curves = 4 if idx == 0 else 2
+        shown = present[:max_curves]
+        curve_w = max(10, min(38, w - 46))
+        hist_for_src = getattr(demo, "probe_hist", {}).get(src, {}) if hasattr(demo, "probe_hist") else {}
+        for k in shown:
+            v = metrics.get(k)
+            hist = hist_for_src.get(k, [])
+            chart = braille_chart(hist, curve_w, rows=2) if hist else [" " * curve_w, " " * curve_w]
+            bad_metric = (k in ("underrunCount", "bufferingEvents", "playerErrorCount", "sinkErrorCount", "codecErrorCount") and float(v or 0) > 0)
+            style = "warn" if bad_metric else "accent"
+            out.append([Seg(f" {k:<15}", "dim"), Seg(chart[0], style), Seg(f"  {_fmt_probe_metric(k, v)}", style)])
+            out.append([Seg(" " * 16, "dim"), Seg(chart[1], style)])
+
+        # other metrics compact line
+        shown_set = set(shown)
+        others = [f"{k}={_fmt_probe_metric(k, v)}" for k, v in metrics.items() if k not in shown_set and k not in ("state", "seq")]
+        if others:
+            out.append([Seg(" " + " · ".join(others), "dim")])
+
+        # recent plugin events for this source
+        pevs = [e for e in getattr(demo, "probe_events", []) if e.get("source") == src]
+        if pevs:
+            out.append([])
+            out.append([Seg(f" {I_GAP} plugin events", "title"), Seg(f"  last {min(4, len(pevs))} of {len(pevs)}", "dim")])
+            for ev in pevs[-4:]:
+                et = str(ev.get("type") or "event")
+                style = "warn" if et in ("underrun", "sink_error", "codec_error", "player_error", "load_error", "output_lost") else "default"
+                out.append([
+                    Seg(f"  #{ev.get('id', '?')} ", "dim"),
+                    Seg(f"{et}  ", style),
+                    Seg(str(ev.get("detail") or ""), "dim"),
+                ])
+        if idx == 0 and len(src_names) > 1:
+            out.append([])
+    if len(src_names) > 2:
+        out.append([Seg(f" +{len(src_names) - 2} more probe source(s): " + ", ".join(src_names[2:]), "dim")])
+    return out
+
+
 def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, command_text: str,
                         message: str, frozen: bool, stop_armed: bool,
-                        history: list[str] | None = None) -> list[list[Seg]]:
+                        history: list[str] | None = None, probe_view: bool = False) -> list[list[Seg]]:
     out: list[list[Seg]] = []
 
     def key(k: str, desc: str, style: str = "default") -> None:
@@ -1503,6 +1727,8 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
         out.append([Seg("  run finished: " + (demo.finish_reason or "stopped"), "dim")])
     if not demo.is_live:
         key("p", "pause / resume demo" + (" [paused]" if demo.paused else ""))
+    else:
+        key("p", "probe view" + (" [on]" if probe_view else " [off]"), "accent" if probe_view else "default")
     key("f", "freeze view" + (" [frozen]" if frozen else ""))
     key("t", "key repeat test")
     key("n", "add note (command)")
@@ -1631,7 +1857,12 @@ def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
         (f"  │  {I_HEART} probe ", "dim"),
     ]
     if demo.is_live:
-        vital.append(("—", "dim"))
+        p_src = getattr(demo, "probe_primary", "")
+        p_age = getattr(demo, "probe_age", None)
+        if p_src and p_age is not None:
+            vital.append((f"{p_age:.1f} s", "good" if p_age <= 3.0 else "warn"))
+        else:
+            vital.append(("—", "dim"))
     else:
         vital.append((f"{demo.probe_last:.2f} s", "warn" if demo.probe_last > 1.05 else "good"))
     vital.extend([("  │  ", "line"), (safety, "good" if demo.safety_ok else "bad")])
@@ -1673,7 +1904,7 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
                   center_scroll: int = 0, events_follow: bool = True, events_scroll: int = 0,
                   command_mode: bool = False, command_text: str = "",
                   message: str = "", frozen: bool = False, stop_armed: bool = False,
-                  history: list[str] | None = None) -> list[list[Seg]]:
+                  history: list[str] | None = None, probe_view: bool = False) -> list[list[Seg]]:
     if width < MIN_W or height < MIN_H:
         msg = f"terminal too small — resize to at least {MIN_W} x {MIN_H} (current {width} x {height})"
         rows = [[Seg(msg, "warn")]]
@@ -1700,14 +1931,19 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
     status_box = make_box(f" {I_LIST} STATUS — event stream", visible_top, width, top_h,
                           focused=(focus == "status"), badge=badge_top)
 
-    # --- left column top: analysis (telemetry / thresholds / combinations) ---
+    # --- left column top: analysis (telemetry / thresholds / combinations) or probe view ---
     inner_left_w = left_w - 2
-    analysis_lines = build_analysis_lines(demo, inner_left_w)
+    if probe_view and demo.is_live:
+        analysis_lines = build_probe_lines(demo, inner_left_w)
+        analysis_title = f" {I_HEART} PROBE — plugin telemetry"
+    else:
+        analysis_lines = build_analysis_lines(demo, inner_left_w)
+        analysis_title = f" {I_CHART} ANALYSIS — telemetry / thresholds / combinations"
     analysis_scroll = max(0, min(center_scroll, max(0, len(analysis_lines) - (analysis_h - 2))))
     if analysis_scroll > 0:
         analysis_lines = analysis_lines[analysis_scroll:]
     badge_analysis = "scroll " + str(analysis_scroll) if analysis_scroll > 0 else ""
-    analysis_box = make_box(f" {I_CHART} ANALYSIS — telemetry / thresholds / combinations",
+    analysis_box = make_box(analysis_title,
                             analysis_lines, left_w, analysis_h,
                             focused=(focus == "analysis"), badge=badge_analysis)
 
@@ -1740,7 +1976,8 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
     # --- right column: control console ---
     control_lines = build_control_lines(demo, control_w - 2, command_mode=command_mode,
                                         command_text=command_text, message=message,
-                                        frozen=frozen, stop_armed=stop_armed, history=history)
+                                        frozen=frozen, stop_armed=stop_armed, history=history,
+                                        probe_view=probe_view)
     control_box = make_box(f" {I_KEYB} CONTROL", control_lines, control_w, bottom_h,
                            focused=command_mode, badge="keys" if not command_mode else "input")
 
@@ -1847,8 +2084,10 @@ HELP_SECTIONS = [
         (".", "audio has continued — closes the interval and measures duration"),
         ("u", "undo the last active cutout"),
         ("`", "delete the last event — cutout tap or audio stop record (use repeatedly to walk back)"),
-        ("a", "live mode only: start an auto session on the agent"),
-        ("m", "live mode only: start a manual session on the agent"),
+        ("a", "live mode only: preflight check, then start an auto session on the agent"),
+        ("m", "live mode only: preflight check, then start a manual session on the agent"),
+        ("p", "live mode only: toggle PROBE view (plugin telemetry / preflight status)"),
+        ("preflight / check", "command line: run the plugin preflight check without starting"),
         ("s  s", "stop the run (second press within 2 s confirms)"),
         ("r", "restart the demo after it has finished"),
         ("p", "pause / resume the demo simulation"),
@@ -2006,7 +2245,8 @@ def draw_key_test(stdscr: curses.window, attrs: CursesAttr, app: AppState,
 
 
 def run_curses(demo: DemoState, start_key_test: bool = False,
-               backend: SshAdbBackend | None = None, auto_args: list[str] | None = None) -> None:
+               backend: SshAdbBackend | None = None, auto_args: list[str] | None = None,
+               auto_profile: dict | None = None) -> None:
     def _main(stdscr: curses.window) -> None:
         curses.curs_set(0)
         stdscr.keypad(True)
@@ -2031,6 +2271,7 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
             poller.start()
             app = AppState(state, backend=backend)
             app.auto_args = auto_args or []
+            app.auto_profile = auto_profile or {}
         else:
             app = AppState(demo)
         if start_key_test:
@@ -2067,7 +2308,7 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
                     command_mode=app.command_mode, command_text=app.command_text,
                     message=app.message, frozen=app.frozen,
                     stop_armed=(now - app.stop_armed_at < 2.0) if app.stop_armed_at else False,
-                    history=app.history,
+                    history=app.history, probe_view=app.probe_view,
                 )
                 stdscr.erase()
                 for y, row in enumerate(frame):
@@ -2117,6 +2358,8 @@ class AppState:
         self._result_lock = threading.Lock()
         self._cmd_results: list[tuple[str, str]] = []
         self.auto_args: list[str] = []
+        self.auto_profile: dict = {}
+        self.probe_view = False
         self.focus = "status"
         self.log_follow = True
         self.log_scroll = 0
@@ -2152,6 +2395,81 @@ class AppState:
     def _push_result(self, label: str, result: str) -> None:
         with self._result_lock:
             self._cmd_results.append((label, result))
+
+    def _probe_metrics(self):
+        if not self.live:
+            return None
+        probes = getattr(self.demo, "probes_raw", {}) or {}
+        if not probes:
+            return None
+        src = getattr(self.demo, "probe_primary", "") or sorted(probes.keys())[0]
+        info = probes.get(src) or {}
+        last = info.get("last") or {}
+        if not isinstance(last, dict):
+            last = {}
+        metrics = last.get("metrics") or {}
+        if not isinstance(metrics, dict):
+            metrics = {}
+        try:
+            age = float(info.get("ageMs", -1)) / 1000.0
+        except Exception:
+            age = -1.0
+        return src, metrics, age
+
+    def _estimate_auto_seconds(self) -> float:
+        p = dict(DEFAULT_AUTO)
+        p.update(self.auto_profile or {})
+        mods = [m.strip() for m in str(p.get("modules", "")).split(",") if m.strip()]
+        n = max(1, len(mods))
+        try:
+            baseline = float(p.get("baseline", 20))
+            ramp = float(p.get("ramp", 5))
+            dwell = float(p.get("dwell", 20))
+            stair = float(p.get("stair_hold", 20))
+            soak = float(p.get("soak", 60))
+            budget = float(p.get("budget_min", 15)) * 60.0
+        except Exception:
+            baseline, ramp, dwell, stair, soak, budget = 20, 5, 20, 20, 60, 900
+        per_stressor = (ramp + dwell) + (4 + stair) * 3 + (2 + soak) + 14
+        combos = (n - 1) * (5 + max(soak, 20.0)) if n >= 2 else 0.0
+        total = baseline + n * per_stressor + combos
+        return min(total, budget)
+
+    def _preflight_error(self, test_duration_s: float | None) -> str:
+        """Return '' when the plugin reports a valid test precondition, else a reason."""
+        data = self._probe_metrics()
+        if data is None:
+            return "no heckler-plugin source connected"
+        src, m, age = data
+        if age < 0 or age > 3.0:
+            return f"{src} stale ({age:.1f} s since last packet)"
+        if int(m.get("playReady", 0) or 0) != 1:
+            return (f"{src}: player not playing/ready "
+                    f"(state={m.get('state')} playing={m.get('playing')} whenReady={m.get('playWhenReady')})")
+        if int(m.get("preflightBackground", 0) or 0) != 1:
+            reasons = []
+            if int(m.get("bgBusy", 0) or 0) != 0:
+                reasons.append(
+                    f"background active (waveform={m.get('waveformDecoding')} analysis={m.get('analysisRunning')} "
+                    f"meta={m.get('metaActive')} search={m.get('searchIndexing')} cache={m.get('cacheFillRunning')})")
+            if int(m.get("scanWhilePlaying", 0) or 0):
+                reasons.append("scanWhilePlaying ON")
+            if int(m.get("scanOthers", 0) or 0):
+                reasons.append("scanOthers ON")
+            if int(m.get("songJumpEnabled", 0) or 0):
+                reasons.append("song detection/jump ON")
+            return f"{src}: background not quiet/disabled: " + "; ".join(reasons)
+        if test_duration_s is not None:
+            try:
+                remaining = float(m.get("remainingMs", 0) or 0) / 1000.0
+                xfade = float(m.get("crossfadeMs", 0) or 0) / 1000.0
+            except Exception:
+                remaining, xfade = 0.0, 0.0
+            needed = test_duration_s + xfade + 15.0
+            if remaining < needed:
+                return (f"{src}: track remaining {remaining:.0f} s < needed {needed:.0f} s "
+                        f"(~{test_duration_s:.0f} s test + {xfade:.0f} s crossfade guard + 15 s margin)")
+        return ""
 
     def _agent_cmd(self, cmd: str, extras: dict[str, str] | None = None) -> str:
         """Send a broadcast to heckler-agent on a worker thread so the UI never blocks."""
@@ -2279,8 +2597,13 @@ class AppState:
                 if self.demo.running:
                     self.set_msg("a run is already active")
                 else:
-                    r = self._agent_start("start_auto")
-                    self.set_msg(f"start_auto → {r}")
+                    err = self._preflight_error(self._estimate_auto_seconds())
+                    if err:
+                        self.demo.add_log("WARN", "host", f"start_auto blocked by preflight: {err}")
+                        self.set_msg(f"start blocked: {err} — fix or use :start_auto force")
+                    else:
+                        r = self._agent_start("start_auto")
+                        self.set_msg(f"preflight OK · start_auto → {r}")
             else:
                 self.set_msg("start_auto is only available in live mode")
         elif ch == ord("m"):
@@ -2288,13 +2611,20 @@ class AppState:
                 if self.demo.running:
                     self.set_msg("a run is already active")
                 else:
-                    r = self._agent_start("start_manual")
-                    self.set_msg(f"start_manual → {r}")
+                    err = self._preflight_error(None)
+                    if err:
+                        self.demo.add_log("WARN", "host", f"start_manual blocked by preflight: {err}")
+                        self.set_msg(f"start blocked: {err} — fix or use :start_manual force")
+                    else:
+                        r = self._agent_start("start_manual")
+                        self.set_msg(f"preflight OK · start_manual → {r}")
             else:
                 self.set_msg("start_manual is only available in live mode")
         elif ch == ord("p"):
             if self.live:
-                self.set_msg("pause is demo-only")
+                self.probe_view = not self.probe_view
+                self.center_scroll = 0
+                self.set_msg("probe view ON (plugin telemetry)" if self.probe_view else "probe view OFF (analysis)")
             elif self.demo.finished:
                 self.set_msg("run finished — press r to restart demo")
             else:
@@ -2387,7 +2717,13 @@ class AppState:
                 self.log_follow = True
                 self.log_scroll = 0
         elif self.focus == "analysis":
-            content_h = len(build_analysis_lines(self.demo, left_w - 2)) if self.view_w >= MIN_W and self.view_h >= MIN_H else 0
+            if self.view_w >= MIN_W and self.view_h >= MIN_H:
+                if self.probe_view and self.demo.is_live:
+                    content_h = len(build_probe_lines(self.demo, left_w - 2))
+                else:
+                    content_h = len(build_analysis_lines(self.demo, left_w - 2))
+            else:
+                content_h = 0
             max_scroll = max(0, content_h - (analysis_h - 2))
             if ch == curses.KEY_UP:
                 self.center_scroll = max(0, self.center_scroll - 1)
@@ -2465,10 +2801,26 @@ class AppState:
                 self.set_msg(f"{wire} → {r}")
                 return
             if cmd in ("start", "start_auto", "auto"):
-                self.set_msg(f"start_auto → {self._agent_start('start_auto')}")
+                if arg.strip().lower() != "force":
+                    err = self._preflight_error(self._estimate_auto_seconds())
+                    if err:
+                        demo.add_log("WARN", "host", f"start_auto blocked by preflight: {err}")
+                        self.set_msg(f"start blocked: {err} — use 'start_auto force' to override")
+                        return
+                self.set_msg(f"start_auto → {self._agent_start('start_auto')} (profile)")
                 return
             if cmd in ("start_manual", "manual"):
+                if arg.strip().lower() != "force":
+                    err = self._preflight_error(None)
+                    if err:
+                        demo.add_log("WARN", "host", f"start_manual blocked by preflight: {err}")
+                        self.set_msg(f"start blocked: {err} — use 'start_manual force' to override")
+                        return
                 self.set_msg(f"start_manual → {self._agent_start('start_manual')}")
+                return
+            if cmd in ("preflight", "check"):
+                err = self._preflight_error(self._estimate_auto_seconds())
+                self.set_msg(("preflight OK" if not err else f"preflight FAIL: {err}"))
                 return
             if cmd in ("pause", "resume", "restart"):
                 self.set_msg(f"{cmd} is demo-only")
@@ -2582,7 +2934,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if live_mode:
             backend = make_backend(transport, host, serial, adb_path)
-            run_curses(DemoState(), start_key_test=args.key_test, backend=backend, auto_args=auto_args)
+            run_curses(DemoState(), start_key_test=args.key_test, backend=backend,
+                       auto_args=auto_args, auto_profile=cfg.get("auto") or {})
         else:
             run_curses(DemoState(), start_key_test=args.key_test)
     except KeyboardInterrupt:

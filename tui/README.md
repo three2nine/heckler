@@ -90,13 +90,20 @@ heckler-tui (pi5) --ssh--> stefan@10.0.1.9 --adb--> Samsung phone --> heckler-ag
   background thread (returns `{state, events}`); ssh ControlMaster keeps the
   round trip short and never blocks the UI
 - actions: space = `tap --es source tui`, `,` = `audio_stop`, `.` =
-  `audio_continue`, `u` = `undo`, `s s` = `stop`, `a` = start auto via
-  `AdbStartActivity`, `m` = start manual via `AdbStartActivity`
+  `audio_continue`, `u` = `undo`, `` ` `` = `delete_last`, `s s` = `stop`,
+  `p` = toggle PROBE view, `a` = preflight check then start auto via
+  `AdbStartActivity`, `m` = preflight check then start manual
 - commands: `:tap`, `:undo`, `:delete_last`, `:stop`, `:audio_stop`,
-  `:audio_continue`, `:start_auto`, `:start_manual`, `:note <text>`,
-  `:freeze`, `:follow`, `:clear`
-- live mode never shows invented values; probe row shows `—` until
-  heckler-plugin is connected
+  `:audio_continue`, `:start_auto [force]`, `:start_manual [force]`,
+  `:preflight`, `:note <text>`, `:freeze`, `:follow`, `:clear`
+- live mode never shows invented values; the Probe row and PROBE view (`p`)
+  show the latest heckler-plugin packets received through the agent
+  (source, seq, age, metrics curves, labels, events, preflight status)
+- **preflight gate**: `a`/`m` are blocked unless the plugin reports that the
+  player is playing/READY, background work is idle and its settings are off
+  (`scanWhilePlaying`, `scanOthers`, song detection), and for Auto the track's
+  remaining time covers the estimated test duration + crossfade + 15 s margin.
+  Override with `:start_auto force` / `:start_manual force`.
 - env overrides: `HECKLER_SSH_HOST` (default `stefan@10.0.1.9`),
   `HECKLER_ADB_SERIAL` (optional `adb -s`)
 
