@@ -1,0 +1,1304 @@
+package dev.stefan.heckler.engine
+
+import android.content.Context
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.os.PowerManager
+import android.os.SystemClock
+import android.util.Log
+import dev.stefan.heckler.BuildConfig
+import dev.stefan.heckler.capture.AudioGapDetector
+import dev.stefan.heckler.engine.modules.GpuStressModule
+import dev.stefan.heckler.engine.modules.StressModule
+import dev.stefan.heckler.engine.modules.createStressModules
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+data class UiState(
+    val running: Boolean = false,
+    val finished: Boolean = false,
+    val mode: RunMode? = null,
+    val runId: String? = null,
+    val phaseKind: String = "",
+    val phaseTitle: String = "",
+    val detailText: String = "",
+    val nextText: String = "",
+    val stepElapsedSec: Float = 0f,
+    val stepTotalSec: Float = 0f,
+    val stepProgress: Float = 0f,
+    val dwellElapsedSec: Float = 0f,
+    val holdSec: Float = 0f,
+    val elapsedSec: Int = 0,
+    val budgetSec: Int = 0,
+    val intensities: Map<String, Float> = emptyMap(),
+    val targets: Map<String, Float> = emptyMap(),
+    val manualDurationsLeftSec: Map<String, Int> = emptyMap(),
+    val telemetry: TelemetrySample? = null,
+    val events: List<EventRecord> = emptyList(),
+    val gaps: List<GapRecord> = emptyList(),
+    val thresholds: List<StressorThreshold> = emptyList(),
+    val combosJson: String = "[]",
+    val combosSkippedReason: String = "",
+    val safetyOk: Boolean = true,
+    val safetyText: String = "",
+    val finishReason: String = "",
+    val reportText: String? = null,
+    val overlayActive: Boolean = false,
+    val buttonMode: String = "foreground",
+    val captureState: String = "tap-only (objective detection off)",
+    val captureListening: Boolean = false,
+    val audioGap: Boolean = false,
+    val dbfs: Float? = null,
+    val lastAttribution: String = "",
+    val lockedUntilMono: Long = 0L,
+    val updatedWall: Long = 0L,
+    val activeStressorIds: List<String> = emptyList(),
+    val clipboardInfo: String = ""
+)
+
+/**
+ * heckler run engine. One instance per process (object), driven by a 200 ms control tick.
+ * Heavy work happens in the stress modules' own threads; telemetry and state files are written
+ * once per second.
+ */
+object Engine {
+    private const val TAG = "heckler"
+    private const val RING_SIZE = 25
+    private const val SNAPSHOT_AFTER_MS = 5000L
+    const val LOCKOUT_MS = 2500L
+    private const val UNDO_WINDOW_MS = 12000L
+
+    private lateinit var appCtx: Context
+    private val lock = Any()
+    private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "heckler-control").also { it.isDaemon = false }
+    }
+
+    private var modules: Map<String, StressModule> = emptyMap()
+    private var telemetryCollector: TelemetryCollector? = null
+
+    // --- run state ---------------------------------------------------------------------------
+    private var running = false
+    private var finished = false
+    private var stopping = false
+    private var mode: RunMode? = null
+    private var runId: String? = null
+    private var runStartMono = 0L
+    private var runStartWall = 0L
+    private var finishReason = ""
+    private var finishMono = 0L
+    private var lastDurationMs = 0L
+
+    private var manualCfg: Map<String, ManualModuleConfig> = emptyMap()
+    private var autoCfg: AutoConfig? = null
+    private var autoOptions: AutoOptions = AutoOptions()
+    private var safety: SafetyLimits = SafetyLimits()
+    private var listening: ListeningConfig = ListeningConfig()
+    private var effectiveButtonMode: String = "foreground"
+    private var reduceEffects: Boolean = false
+    private var effectiveAutoCfg: AutoConfig? = null
+    private var effectiveAutoOptions: AutoOptions = AutoOptions()
+
+    private var autoController: AutoController? = null
+    private var currentStep: AutoStep? = null
+    private var autoUndoEventId = -1
+
+    private val intensities = LinkedHashMap<String, Float>()
+    private val effectiveTargets = LinkedHashMap<String, Float>()
+    private val rampFrom = HashMap<String, Float>()
+    private val rampStart = HashMap<String, Long>()
+    private val rampDurMs = HashMap<String, Long>()
+    private val manualDurationEnd = HashMap<String, Long>()
+    private val manualRampSec = HashMap<String, Float>()
+    private val manualPeak = LinkedHashMap<String, Float>()
+    private val manualAttribution = ArrayList<String>()
+
+    private var stopStartMono = 0L
+    private var stopRampSec = 1.5f
+    private var pendingStopReason = ""
+    private var lockedUntilMono = 0L
+    private var overlayActive = false
+    private var lastAttributionText = ""
+    private var lastDurationAutoMs = 0L
+
+    // --- telemetry / events ------------------------------------------------------------------
+    private val ring = ArrayDeque<TelemetrySample>()
+    private val allSamples = ArrayList<TelemetrySample>()
+    private var sampleSeq = 0
+    private var lastTelemetryMono = 0L
+    private var lastSample: TelemetrySample? = null
+    private val events = ArrayList<EventRecord>()
+    private var eventSeq = 0
+    private val gaps = ArrayList<GapRecord>()
+    private var gapSeq = 0
+    private val violations = ArrayList<ViolationRecord>()
+    private val trimEvents = ArrayList<Pair<Long, Int>>()
+    private var safetyOk = true
+    private var safetyText = "safety watchdogs idle"
+    private var stateSeq = 0
+
+    // --- objective detection -----------------------------------------------------------------
+    private var detector: AudioGapDetector? = null
+    private var captureStateText = "tap-only (objective detection off)"
+    private var captureListening = false
+    private var gapActive = false
+    @Volatile private var currentDbfs: Float? = null
+
+    private var clipboardAtWall = 0L
+    private var clipboardKind = ""
+    private var clipboardChars = 0
+
+    private val _ui = MutableStateFlow(UiState())
+    val ui: StateFlow<UiState> = _ui
+
+    private val _report = MutableStateFlow<String?>(null)
+    /** report.json of the latest finished run (loaded at start-up as well). */
+    val report: StateFlow<String?> = _report
+
+    val gpuModule: GpuStressModule? get() = modules[Stressors.GPU] as? GpuStressModule
+    val isRunning: Boolean get() = running
+    val currentMode: RunMode? get() = mode
+
+    // ---------------------------------------------------------------------------------------
+    // Lifecycle
+    // ---------------------------------------------------------------------------------------
+
+    fun init(ctx: Context) {
+        if (::appCtx.isInitialized) return
+        appCtx = ctx.applicationContext
+        SettingsStore.init(appCtx)
+        modules = createStressModules()
+        for (id in Stressors.ALL) {
+            intensities[id] = 0f
+            effectiveTargets[id] = 0f
+            manualPeak[id] = 0f
+        }
+        captureStateText = "tap-only (objective detection off)"
+        val latest = Paths.readText(Paths.file(appCtx, "report.json"))
+        _report.value = latest
+        val latestId = try {
+            latest?.let { JSONObject(it).optString("runId").takeIf { s -> s.isNotEmpty() } }
+        } catch (_: Exception) {
+            null
+        }
+        _ui.value = UiState(
+            finished = latest != null,
+            runId = latestId ?: Paths.listRunIds(appCtx).firstOrNull(),
+            phaseTitle = "idle",
+            safetyText = "safety watchdogs idle",
+            captureState = captureStateText
+        )
+        scheduler.scheduleAtFixedRate({
+            try {
+                tick()
+            } catch (t: Throwable) {
+                Log.e(TAG, "control tick failed", t)
+            }
+        }, 200L, 200L, TimeUnit.MILLISECONDS)
+    }
+
+    private fun requireCtx(): Context = appCtx
+
+    // ---------------------------------------------------------------------------------------
+    // Start
+    // ---------------------------------------------------------------------------------------
+
+    fun startManual(
+        cfg: Map<String, ManualModuleConfig>,
+        safety: SafetyLimits,
+        listening: ListeningConfig,
+        buttonMode: String,
+        reduceEffects: Boolean
+    ): Boolean {
+        synchronized(lock) {
+            if (running) return false
+            val now = prepareRun(RunMode.MANUAL)
+            this.manualCfg = cfg
+            this.autoCfg = null
+            this.autoOptions = AutoOptions()
+            this.effectiveAutoCfg = null
+            this.safety = safety
+            this.listening = listening
+            this.effectiveButtonMode = buttonMode
+            this.reduceEffects = reduceEffects
+            this.autoController = null
+            for (id in Stressors.ALL) {
+                val mc = cfg[id] ?: ManualModuleConfig()
+                configureModule(id, mc.options)
+            }
+            telemetryCollector = TelemetryCollector(appCtx)
+            for (id in Stressors.ALL) {
+                val mc = cfg[id] ?: continue
+                if (mc.enabled && mc.intensity > 0f) {
+                    setTarget(id, mc.intensity.coerceIn(0f, 100f), mc.rampSec, now)
+                    manualDurationEnd[id] = if (mc.durationSec > 0) now + mc.durationSec * 1000L else 0L
+                    manualRampSec[id] = mc.rampSec
+                }
+            }
+            Log.i(TAG, "manual run $runId started: " + cfg.filter { it.value.enabled }.entries.joinToString { "${it.key}=${it.value.intensity}%" })
+            publishUi(now)
+            writeStateFile(now)
+            return true
+        }
+    }
+
+    fun startAuto(
+        cfg: AutoConfig,
+        options: AutoOptions,
+        safety: SafetyLimits,
+        listening: ListeningConfig,
+        networkUrls: String,
+        buttonMode: String,
+        reduceEffects: Boolean
+    ): Boolean {
+        synchronized(lock) {
+            if (running) return false
+            val now = prepareRun(RunMode.AUTO)
+            val seed = if (cfg.seed != 0L) cfg.seed else (System.currentTimeMillis() and 0x7FFFFFFFL)
+            val eff = cfg.copy(seed = seed, enabledStressors = cfg.enabledStressors.filter { Stressors.isValid(it) }.distinct())
+            if (eff.enabledStressors.isEmpty()) return false
+            this.autoCfg = cfg.copy(seed = seed)
+            this.effectiveAutoCfg = eff
+            this.autoOptions = options
+            this.effectiveAutoOptions = options
+            this.manualCfg = emptyMap()
+            this.safety = safety
+            this.listening = listening
+            this.effectiveButtonMode = buttonMode
+            this.reduceEffects = reduceEffects
+            for (id in Stressors.ALL) {
+                configureModule(id, autoOptionsFor(id, options, networkUrls))
+            }
+            telemetryCollector = TelemetryCollector(appCtx)
+            val c = AutoController(eff)
+            autoController = c
+            c.start(now)
+            Log.i(TAG, "auto run $runId started: seed=$seed stressors=${eff.enabledStressors} budget=${eff.budgetMin}min levels=${c.levels} confirmHits=${eff.confirmHits} sham=${eff.shamEnabled}")
+            publishUi(now)
+            writeStateFile(now)
+            return true
+        }
+    }
+
+    private fun autoOptionsFor(id: String, o: AutoOptions, urls: String): Map<String, String> = when (id) {
+        Stressors.CPU -> mapOf("workers" to o.cpuWorkers.toString(), "cluster" to o.cpuCluster, "load" to o.cpuLoad)
+        Stressors.MEMORY -> mapOf("floorMb" to o.memoryFloorMb.toString())
+        Stressors.STORAGE -> mapOf("sizeMb" to o.storageSizeMb.toString())
+        Stressors.AUDIO -> mapOf("focusChurn" to "false")
+        Stressors.NETWORK -> mapOf("urls" to urls)
+        else -> emptyMap()
+    }
+
+    private fun configureModule(id: String, options: Map<String, String>) {
+        try {
+            modules[id]?.configure(appCtx, options, effectiveAutoOptions, safety)
+        } catch (t: Throwable) {
+            Log.e(TAG, "configure $id failed", t)
+        }
+    }
+
+    private fun prepareRun(newMode: RunMode): Long {
+        val now = SystemClock.elapsedRealtime()
+        mode = newMode
+        var id = Paths.newRunId()
+        var n = 1
+        while (File(Paths.runsDir(appCtx), id).exists()) {
+            id = Paths.newRunId() + "-" + n
+            n++
+        }
+        runId = id
+        runStartMono = now
+        runStartWall = System.currentTimeMillis()
+        running = true
+        finished = false
+        stopping = false
+        finishReason = ""
+        pendingStopReason = ""
+        events.clear(); eventSeq = 0
+        gaps.clear(); gapSeq = 0
+        violations.clear(); trimEvents.clear()
+        allSamples.clear(); ring.clear()
+        sampleSeq = 0
+        lastTelemetryMono = 0L
+        lastSample = null
+        safetyOk = true
+        safetyText = "safety watchdogs starting"
+        lockedUntilMono = 0L
+        overlayActive = false
+        lastAttributionText = ""
+        autoUndoEventId = -1
+        currentStep = null
+        stopStartMono = 0L
+        manualCfg = emptyMap()
+        manualDurationEnd.clear(); manualRampSec.clear(); manualAttribution.clear()
+        for (k in manualPeak.keys.toList()) manualPeak[k] = 0f
+        for (k in Stressors.ALL) {
+            intensities[k] = 0f; effectiveTargets[k] = 0f; rampFrom[k] = 0f
+            rampStart[k] = now; rampDurMs[k] = 0L
+        }
+        gapActive = false
+        currentDbfs = null
+        clipboardAtWall = 0L; clipboardKind = ""; clipboardChars = 0
+        lastDurationMs = 0L
+        _report.value = null
+        // fresh live files
+        Paths.writeAtomic(Paths.file(appCtx, "telemetry.jsonl"), "")
+        Paths.writeAtomic(Paths.file(appCtx, "events.jsonl"), "")
+        return now
+    }
+
+    private fun setTarget(id: String, level: Float, rampSec: Float, now: Long) {
+        val cur = intensities[id] ?: 0f
+        rampFrom[id] = cur
+        rampStart[id] = now
+        rampDurMs[id] = (rampSec.coerceAtLeast(0f) * 1000f).toLong()
+        effectiveTargets[id] = level
+    }
+
+    private fun beginAutoStep(step: AutoStep, now: Long) {
+        currentStep = step
+        for (id in Stressors.ALL) {
+            setTarget(id, step.targets[id] ?: 0f, step.rampSec, now)
+        }
+        Log.i(TAG, "step: ${step.kind} '${step.title}' targets=${step.targets}")
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Control tick
+    // ---------------------------------------------------------------------------------------
+
+    private fun tick() {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            if (!running) return
+            val tMs = (now - runStartMono).coerceAtLeast(0L)
+            if (mode == RunMode.AUTO) {
+                val c = autoController ?: return
+                when (val res = c.tick(now)) {
+                    is TickResult.NewStep -> {
+                        // a timed transition invalidates a pending undo snapshot
+                        if (c.canUndo().not()) autoUndoEventId = -1
+                        if (res.step !== currentStep) {
+                            autoUndoEventId = -1
+                            beginAutoStep(res.step, now)
+                        }
+                    }
+                    is TickResult.Done -> {
+                        finishRun(pendingStopReason.ifEmpty { "auto_protocol_complete" }, now)
+                        return
+                    }
+                    else -> {}
+                }
+            } else {
+                if (stopping) {
+                    val rampMs = (stopRampSec * 1000f).toLong()
+                    if (now - stopStartMono >= rampMs + 250L) {
+                        finishRun(pendingStopReason.ifEmpty { "user_stop" }, now)
+                        return
+                    }
+                } else {
+                    for (id in Stressors.ALL) {
+                        val end = manualDurationEnd[id] ?: 0L
+                        if (end > 0L && now >= end && (effectiveTargets[id] ?: 0f) > 0f) {
+                            setTarget(id, 0f, manualRampSec[id] ?: 2f, now)
+                            Log.i(TAG, "manual duration ended for $id")
+                        }
+                    }
+                }
+            }
+            updateIntensities(now)
+            if (lastTelemetryMono == 0L || now - lastTelemetryMono >= 1000L) {
+                lastTelemetryMono = now
+                collectTelemetry(now, tMs)
+                if (!stopping) checkSafetyAndMaybeStop(now, tMs)
+                writeStateFile(now)
+            }
+            publishUi(now)
+        }
+    }
+
+    private fun updateIntensities(now: Long) {
+        for (id in Stressors.ALL) {
+            val tgt = effectiveTargets[id] ?: 0f
+            val from = rampFrom[id] ?: 0f
+            val start = rampStart[id] ?: now
+            val dur = rampDurMs[id] ?: 0L
+            val p = if (dur <= 0L) 1f else ((now - start).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            val lvl = (from + (tgt - from) * p).coerceIn(0f, 100f)
+            intensities[id] = lvl
+            if (mode == RunMode.MANUAL) {
+                val cur = manualPeak[id] ?: 0f
+                if (lvl > cur) manualPeak[id] = lvl
+            }
+            try {
+                modules[id]?.apply(lvl)
+            } catch (t: Throwable) {
+                Log.e(TAG, "module $id apply failed", t)
+            }
+        }
+    }
+
+    private fun collectTelemetry(now: Long, tMs: Long) {
+        val collector = telemetryCollector ?: return
+        val base = collector.sample(sampleSeq++, tMs, intensities.toMap(), captureStateText, gapActive, currentDbfs)
+        val s = base.copy(
+            gpuGl = modules[Stressors.GPU]?.gpuRendering ?: false,
+            workers = modules[Stressors.CPU]?.workerCount ?: 0,
+            ioWriteMb = modules[Stressors.STORAGE]?.ioWriteMb ?: 0f,
+            ioReadMb = modules[Stressors.STORAGE]?.ioReadMb ?: 0f,
+            netBytes = modules[Stressors.NETWORK]?.netBytes ?: 0L,
+            netErrors = modules[Stressors.NETWORK]?.netErrors ?: 0,
+            notifPosted = modules[Stressors.SYSTEM]?.notifPosted ?: 0
+        )
+        lastSample = s
+        allSamples.add(s)
+        ring.addLast(s)
+        while (ring.size > RING_SIZE) ring.removeFirst()
+        Paths.appendLine(Paths.file(appCtx, "telemetry.jsonl"), s.toJson().toString())
+        var changed = false
+        for (e in events) {
+            if (!e.snapshotComplete && tMs >= e.tMs + SNAPSHOT_AFTER_MS) {
+                e.postSnapshot = allSamples.filter { it.tMs > e.tMs && it.tMs <= e.tMs + SNAPSHOT_AFTER_MS }
+                e.snapshotComplete = true
+                changed = true
+            }
+        }
+        if (changed) writeEventsFile()
+    }
+
+    private fun thermalLabel(status: Int): String = when (status) {
+        PowerManager.THERMAL_STATUS_NONE -> "none"
+        PowerManager.THERMAL_STATUS_LIGHT -> "light"
+        PowerManager.THERMAL_STATUS_MODERATE -> "moderate"
+        PowerManager.THERMAL_STATUS_SEVERE -> "severe"
+        PowerManager.THERMAL_STATUS_CRITICAL -> "critical"
+        PowerManager.THERMAL_STATUS_EMERGENCY -> "emergency"
+        PowerManager.THERMAL_STATUS_SHUTDOWN -> "shutdown"
+        else -> "unknown($status)"
+    }
+
+    private fun checkSafetyAndMaybeStop(now: Long, tMs: Long) {
+        val s = lastSample ?: return
+        if (!safety.enabled) {
+            safetyOk = true
+            safetyText = "safety watchdogs disabled"
+            return
+        }
+        val viol = ArrayList<String>()
+        s.batteryTempC?.let {
+            if (it > safety.maxBatteryTempC) viol.add("battery temperature ${"%.1f".format(it)}°C above limit ${cleanNumber(safety.maxBatteryTempC)}°C")
+        }
+        if (s.thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
+            viol.add("thermal status ${thermalLabel(s.thermalStatus)}")
+        }
+        if (s.batteryPct in 0 until safety.minBatteryPct) {
+            viol.add("battery ${s.batteryPct}% below limit ${safety.minBatteryPct}%")
+        }
+        if ((intensities[Stressors.STORAGE] ?: 0f) > 0.5f && s.storageFreeMb in 0 until safety.minFreeStorageMb) {
+            viol.add("free storage ${s.storageFreeMb} MB below reserve ${safety.minFreeStorageMb} MB")
+        }
+        if (s.memAvailableMb in 1 until safety.minMemAvailableMb) {
+            viol.add("available memory ${s.memAvailableMb} MB below floor ${safety.minMemAvailableMb} MB")
+        }
+        if (viol.isNotEmpty()) {
+            val reason = viol.joinToString("; ")
+            violations.add(ViolationRecord(tMs, reason))
+            safetyOk = false
+            safetyText = "limit hit: $reason"
+            Log.w(TAG, "safety watchdog stop: $reason")
+            requestStopLocked("safety: $reason", 0.8f, now)
+        } else {
+            safetyOk = true
+            safetyText = "watchdogs active · battery temp limit ${cleanNumber(safety.maxBatteryTempC)}°C · memory floor ${safety.minMemAvailableMb} MB · storage reserve ${safety.minFreeStorageMb} MB"
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Stop
+    // ---------------------------------------------------------------------------------------
+
+    fun requestStop(reason: String = "user_stop") {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            if (!running) return
+            requestStopLocked(reason, if (reason == "user_stop" || reason == "notification_stop") 1.5f else 0.8f, now)
+        }
+    }
+
+    private fun requestStopLocked(reason: String, rampSec: Float, now: Long) {
+        if (!running || stopping) return
+        stopping = true
+        stopStartMono = now
+        stopRampSec = rampSec
+        pendingStopReason = reason
+        for (id in Stressors.ALL) setTarget(id, 0f, rampSec, now)
+        if (mode == RunMode.AUTO) {
+            val c = autoController
+            if (c != null) {
+                autoUndoEventId = -1
+                when (val res = c.abortToRampDown(now, rampSec)) {
+                    is TickResult.NewStep -> if (res.step !== currentStep) beginAutoStep(res.step, now)
+                    is TickResult.Done -> {
+                        finishRun(reason, now)
+                        return
+                    }
+                    else -> {}
+                }
+            }
+        }
+        Log.i(TAG, "stop requested: $reason (ramp ${rampSec}s)")
+        writeStateFile(now)
+        publishUi(now)
+    }
+
+    private fun finishRun(reason: String, now: Long) {
+        if (!running) return
+        val tMs = (now - runStartMono).coerceAtLeast(0L)
+        for (id in Stressors.ALL) {
+            intensities[id] = 0f
+            effectiveTargets[id] = 0f
+            try {
+                modules[id]?.apply(0f)
+                modules[id]?.stop()
+            } catch (t: Throwable) {
+                Log.e(TAG, "module $id stop failed", t)
+            }
+        }
+        try {
+            val collector = telemetryCollector
+            if (collector != null) {
+                val base = collector.sample(sampleSeq++, tMs, intensities.toMap(), captureStateText, false, currentDbfs)
+                val s = base.copy(
+                    gpuGl = false,
+                    workers = modules[Stressors.CPU]?.workerCount ?: 0,
+                    ioWriteMb = modules[Stressors.STORAGE]?.ioWriteMb ?: 0f,
+                    ioReadMb = modules[Stressors.STORAGE]?.ioReadMb ?: 0f,
+                    netBytes = modules[Stressors.NETWORK]?.netBytes ?: 0L,
+                    netErrors = modules[Stressors.NETWORK]?.netErrors ?: 0,
+                    notifPosted = modules[Stressors.SYSTEM]?.notifPosted ?: 0
+                )
+                lastSample = s
+                allSamples.add(s)
+                Paths.appendLine(Paths.file(appCtx, "telemetry.jsonl"), s.toJson().toString())
+            }
+        } catch (_: Exception) {
+        }
+        for (e in events) {
+            if (!e.snapshotComplete) {
+                e.postSnapshot = allSamples.filter { it.tMs > e.tMs && it.tMs <= e.tMs + SNAPSHOT_AFTER_MS }
+                e.snapshotComplete = true
+            }
+        }
+        writeEventsFile()
+        val effectiveReason = reason.ifEmpty { pendingStopReason.ifEmpty { "stopped" } }
+        running = false
+        finished = true
+        stopping = false
+        finishReason = effectiveReason
+        finishMono = now
+        lastDurationMs = tMs
+        if (safetyText.startsWith("watchdogs active")) {
+            // keep the final watchdog status line
+        }
+        val c = autoController
+        val samplesSnap = allSamples.toList()
+        val eventsSnap = events.toList()
+        val gapsSnap = gaps.toList()
+        val first = samplesSnap.firstOrNull()
+        val last = samplesSnap.lastOrNull()
+        val thresholds = c?.thresholds() ?: emptyList()
+        val conclusion = c?.conclusion()
+        val effCfg = effectiveAutoCfg
+        val artifacts = RunArtifacts(
+            runId = runId ?: "unknown",
+            mode = mode ?: RunMode.MANUAL,
+            startedAtWallMs = runStartWall,
+            finishedAtWallMs = System.currentTimeMillis(),
+            durationMs = tMs,
+            finishReason = effectiveReason,
+            manualConfig = if (mode == RunMode.MANUAL) manualCfg else null,
+            autoConfig = if (mode == RunMode.AUTO) effCfg else null,
+            autoOptions = effectiveAutoOptions,
+            safety = safety,
+            listening = listening,
+            effectiveButtonMode = effectiveButtonMode,
+            reduceEffects = reduceEffects,
+            captureState = captureStateText,
+            thresholds = thresholds,
+            conclusion = conclusion,
+            combos = c?.combosJson() ?: JSONArray(),
+            combosSkippedReason = c?.combosSkippedReason ?: "",
+            events = eventsSnap,
+            gaps = gapsSnap,
+            samples = samplesSnap,
+            violations = violations.toList(),
+            safetyOk = safetyOk,
+            safetyText = safetyText,
+            trimEvents = trimEvents.toList(),
+            manualPeakIntensity = manualPeak.toMap(),
+            manualAttribution = manualAttribution.toList(),
+            startAudioRoute = first?.audioRoute ?: "unknown",
+            endAudioRoute = last?.audioRoute ?: "unknown",
+            startVolume = first?.volumeMusic ?: -1,
+            endVolume = last?.volumeMusic ?: -1,
+            startBatteryPct = first?.batteryPct ?: -1,
+            endBatteryPct = last?.batteryPct ?: -1,
+            startBatteryTempC = first?.batteryTempC,
+            endBatteryTempC = last?.batteryTempC,
+            coreCount = telemetryCollector?.coreCount() ?: Runtime.getRuntime().availableProcessors(),
+            coreMaxFreqsMhz = telemetryCollector?.coreMaxFreqsMhz() ?: emptyList(),
+            cpuAffinityNote = "cluster option steers worker count and thread priority; hard CPU affinity is not set from a non-root app"
+        )
+        try {
+            val written = ReportWriter.writeAll(appCtx, artifacts)
+            _report.value = written.reportJson
+            Paths.pruneRuns(appCtx)
+            Log.i(TAG, "run ${artifacts.runId} finished: $effectiveReason, ${tMs}ms, events=${eventsSnap.count { !it.undone }}, gaps=${gapsSnap.size}, conclusion='${conclusion?.headline ?: "manual"}'")
+        } catch (t: Throwable) {
+            Log.e(TAG, "report writing failed", t)
+        }
+        publishUi(now)
+        writeStateFile(now)
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Cut-out events
+    // ---------------------------------------------------------------------------------------
+
+    /** Registers a cut-out tap. Returns false when not running or still in the 2.5 s lockout. */
+    fun registerTap(source: String): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            if (!running || stopping) return false
+            if (now < lockedUntilMono) return false
+            lockedUntilMono = now + LOCKOUT_MS
+            val tMs = (now - runStartMono).coerceAtLeast(0L)
+            val c = autoController
+            val cur = currentStep
+            var phaseKind: String
+            var phaseTitle: String
+            var nextText: String
+            var stepStressor: String? = null
+            var stepLevel: Float? = null
+            var stepKind = ""
+            var combo: List<String> = emptyList()
+            var isSham = false
+            if (mode == RunMode.AUTO && cur != null) {
+                phaseKind = cur.kind.name.lowercase()
+                phaseTitle = cur.title
+                nextText = c?.nextLabel() ?: ""
+                stepStressor = cur.stressor
+                stepLevel = cur.level
+                stepKind = cur.kind.name.lowercase()
+                combo = cur.combo
+                isSham = cur.isSham
+            } else {
+                phaseKind = if (stopping) "ramp_down" else "manual"
+                phaseTitle = if (stopping) "ramp-down — stopping stress" else manualTitle()
+                nextText = if (stopping) "end report" else manualNextText(now)
+                stepKind = phaseKind
+            }
+            val tel = lastSample
+            val ev = EventRecord(
+                id = ++eventSeq,
+                source = source,
+                tMs = tMs,
+                wallMs = System.currentTimeMillis(),
+                monoNanos = SystemClock.elapsedRealtimeNanos(),
+                mode = mode?.name?.lowercase() ?: "manual",
+                phaseKind = phaseKind,
+                phaseText = phaseTitle,
+                nextText = nextText,
+                stepStressor = stepStressor,
+                stepLevel = stepLevel,
+                stepKind = stepKind,
+                combo = combo,
+                isSham = isSham,
+                intensities = intensities.toMap(),
+                targets = effectiveTargets.toMap(),
+                telemetry = tel,
+                audioRoute = tel?.audioRoute ?: "unknown",
+                volume = tel?.volumeMusic ?: -1,
+                screenOn = tel?.screenOn ?: true,
+                musicActive = tel?.audioMusicActive ?: false,
+                buttonMode = effectiveButtonMode,
+                overlayActive = overlayActive,
+                captureState = captureStateText,
+                gapActive = gapActive,
+                dbfs = currentDbfs,
+                preSnapshot = ring.toList(),
+                snapshotComplete = false,
+                undone = false,
+                attribution = ""
+            )
+            events.add(ev)
+            autoUndoEventId = -1
+            if (mode == RunMode.AUTO && c != null && cur != null) {
+                val res = c.onTap(now)
+                ev.attribution = c.lastAttribution.ifEmpty { "logged" }
+                when (res) {
+                    is TickResult.NewStep -> {
+                        beginAutoStep(res.step, now)
+                        if (c.canUndo()) autoUndoEventId = ev.id
+                    }
+                    is TickResult.Done -> {
+                        lastAttributionText = ev.attribution
+                        writeEventsFile()
+                        finishRun("auto_protocol_complete", now)
+                        return true
+                    }
+                    else -> {}
+                }
+            } else {
+                ev.attribution = manualAttributionTextLocked()
+            }
+            lastAttributionText = ev.attribution
+            Log.i(TAG, "cut-out #${ev.id} [$source] t=${tMs}ms phase='${ev.phaseText}' -> ${ev.attribution}")
+            writeEventsFile()
+            writeStateFile(now)
+            publishUi(now)
+            return true
+        }
+    }
+
+    fun undoLastTap(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            if (!running) return false
+            val ev = events.lastOrNull { !it.undone } ?: return false
+            if (now - (runStartMono + ev.tMs) > UNDO_WINDOW_MS) return false
+            if (lockedUntilMono - now > LOCKOUT_MS) return false
+            if (mode == RunMode.AUTO) {
+                val c = autoController ?: return false
+                if (autoUndoEventId != ev.id || !c.canUndo()) return false
+                ev.undone = true
+                ev.note = "undone by user"
+                ev.attribution = ev.attribution + " [undone]"
+                autoUndoEventId = -1
+                val res = c.undoLastTap(now)
+                if (res is TickResult.NewStep) beginAutoStep(res.step, now)
+            } else {
+                ev.undone = true
+                ev.note = "undone by user"
+                ev.attribution = ev.attribution + " [undone]"
+            }
+            lastAttributionText = "last cut-out undone"
+            Log.i(TAG, "cut-out #${ev.id} undone by user")
+            writeEventsFile()
+            writeStateFile(now)
+            publishUi(now)
+            return true
+        }
+    }
+
+    private fun manualAttributionTextLocked(): String {
+        val active = intensities.filter { it.value > 1f }
+        if (active.isEmpty()) return "manual session — cut-out with no stressor active (baseline / false positive)"
+        val list = active.entries.joinToString(", ") { "${Stressors.display(it.key)} ${cleanNumber(it.value)}%" }
+        val line = "manual session — cut-out at $list (observed intensities; manual mode does not isolate a single stressor)"
+        manualAttribution.add("${formatElapsed(((SystemClock.elapsedRealtime() - runStartMono) / 1000).toInt())} — $line")
+        return line
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Lists / labels
+    // ---------------------------------------------------------------------------------------
+
+    private fun manualActive(): List<Map.Entry<String, Float>> =
+        intensities.filter { it.value > 0.5f }.entries.sortedBy { Stressors.ALL.indexOf(it.key) }
+
+    private fun manualTitle(): String {
+        val act = manualActive()
+        if (act.isEmpty()) return if (stopping) "ramp-down — stopping stress" else "manual — no stressor active"
+        return "manual — " + act.joinToString(", ") { "${Stressors.display(it.key)} ${cleanNumber(it.value)}%" }
+    }
+
+    private fun manualNextText(now: Long): String {
+        var soonest: Pair<String, Long>? = null
+        for (id in Stressors.ALL) {
+            val end = manualDurationEnd[id] ?: 0L
+            if (end > now && (effectiveTargets[id] ?: 0f) > 0f) {
+                if (soonest == null || end < soonest.second) soonest = id to end
+            }
+        }
+        val s = soonest ?: return "hold until STOP"
+        return "${Stressors.display(s.first)} ends in ${formatElapsed(((s.second - now) / 1000).toInt().coerceAtLeast(0))}"
+    }
+
+    private fun autoDetailText(cur: AutoStep?): String {
+        if (cur == null) return ""
+        return when (cur.kind) {
+            StepKind.BASELINE -> "no stress applied · telemetry and safety watchdogs running"
+            StepKind.SHAM -> "no stress applied (control step)"
+            StepKind.STAIR, StepKind.SCREEN -> cur.stressor?.let { id ->
+                modules[id]?.detail(intensities[id] ?: 0f) ?: ""
+            } ?: ""
+            StepKind.RECOVERY -> {
+                val id = cur.stressor
+                if (id != null) "${Stressors.display(id)} recovery · " + (modules[id]?.detail(intensities[id] ?: 0f) ?: "")
+                else "all stressors ramping to 0%"
+            }
+            StepKind.COMBO -> cur.combo.joinToString(" · ") { id -> modules[id]?.detail(intensities[id] ?: 0f) ?: "" }
+            StepKind.RAMP_DOWN -> "all stressors ramping down"
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // State publishing
+    // ---------------------------------------------------------------------------------------
+
+    private fun publishUi(now: Long) {
+        val tMs = if (running) (now - runStartMono).coerceAtLeast(0L) else lastDurationMs
+        val elapsedSec = (tMs / 1000L).toInt()
+        val c = autoController
+        var phaseKind = ""
+        var title = ""
+        var detail = ""
+        var next = ""
+        var stepElapsed = 0f
+        var stepTotal = 0f
+        var progressStep = 0f
+        var dwellElapsed = 0f
+        var holdSec = 0f
+        if (running) {
+            if (mode == RunMode.AUTO && c != null) {
+                val cur = currentStep
+                val info = c.stepInfo(now)
+                phaseKind = cur?.kind?.name?.lowercase() ?: "starting"
+                title = cur?.title ?: "starting…"
+                next = c.nextLabel()
+                stepElapsed = info?.stepElapsedSec ?: 0f
+                stepTotal = info?.stepTotalSec ?: 0f
+                progressStep = info?.progress ?: 0f
+                dwellElapsed = info?.dwellElapsedSec ?: 0f
+                holdSec = info?.holdSec ?: 0f
+                detail = autoDetailText(cur)
+            } else {
+                phaseKind = if (stopping) "ramp_down" else "manual"
+                title = if (stopping) "ramp-down — stopping stress" else manualTitle()
+                next = if (stopping) "end report" else manualNextText(now)
+                stepElapsed = elapsedSec.toFloat()
+                detail = if (stopping) "releasing resources" else manualActive().joinToString(" · ") { e ->
+                    modules[e.key]?.detail(e.value) ?: ""
+                }
+            }
+        } else if (finished) {
+            phaseKind = "finished"
+            title = "session complete"
+            next = ""
+            detail = finishReason
+        }
+        val budgetSec = if (mode == RunMode.AUTO) (c?.budgetSec() ?: 0) else 0
+        val durations = HashMap<String, Int>()
+        if (running && mode == RunMode.MANUAL) {
+            for (id in Stressors.ALL) {
+                val end = manualDurationEnd[id] ?: 0L
+                if (end > now && (effectiveTargets[id] ?: 0f) > 0f) {
+                    durations[id] = ((end - now) / 1000L).toInt().coerceAtLeast(0)
+                }
+            }
+        }
+        _ui.value = UiState(
+            running = running,
+            finished = finished,
+            mode = mode,
+            runId = runId,
+            phaseKind = phaseKind,
+            phaseTitle = title,
+            detailText = detail,
+            nextText = next,
+            stepElapsedSec = stepElapsed,
+            stepTotalSec = stepTotal,
+            stepProgress = progressStep,
+            dwellElapsedSec = dwellElapsed,
+            holdSec = holdSec,
+            elapsedSec = elapsedSec,
+            budgetSec = budgetSec,
+            intensities = LinkedHashMap(intensities),
+            targets = LinkedHashMap(effectiveTargets),
+            manualDurationsLeftSec = durations,
+            telemetry = lastSample,
+            events = events.toList(),
+            gaps = gaps.toList(),
+            thresholds = c?.thresholds() ?: emptyList(),
+            combosJson = c?.combosJson()?.toString() ?: "[]",
+            combosSkippedReason = c?.combosSkippedReason ?: "",
+            safetyOk = safetyOk,
+            safetyText = safetyText,
+            finishReason = finishReason,
+            reportText = null,
+            overlayActive = overlayActive,
+            buttonMode = effectiveButtonMode,
+            captureState = captureStateText,
+            captureListening = captureListening,
+            audioGap = gapActive,
+            dbfs = currentDbfs,
+            lastAttribution = lastAttributionText,
+            lockedUntilMono = lockedUntilMono,
+            updatedWall = System.currentTimeMillis(),
+            activeStressorIds = intensities.filter { it.value > 0.5f }.keys.toList(),
+            clipboardInfo = if (clipboardAtWall > 0) "copied $clipboardKind to clipboard (${clipboardChars} chars)" else ""
+        )
+    }
+
+    private fun writeEventsFile() {
+        val sb = StringBuilder()
+        for (e in events) sb.append(e.toJson().toString()).append('\n')
+        Paths.writeAtomic(Paths.file(appCtx, "events.jsonl"), sb.toString())
+    }
+
+    fun buildStateJson(now: Long = SystemClock.elapsedRealtime()): JSONObject {
+        val c = autoController
+        val step = currentStep
+        val tMs = if (running) (now - runStartMono).coerceAtLeast(0L) else lastDurationMs
+        val o = JSONObject()
+        o.put("app", "heckler")
+        o.put("version", BuildConfig.VERSION_NAME)
+        o.put("package", appCtx.packageName)
+        o.put("sequence", ++stateSeq)
+        o.put("updatedAtWallMs", System.currentTimeMillis())
+        o.put("updatedAtMonoNanos", SystemClock.elapsedRealtimeNanos())
+        o.put("running", running)
+        o.put("finished", finished)
+        o.put("mode", mode?.name?.lowercase() ?: JSONObject.NULL)
+        o.put("runId", runId ?: JSONObject.NULL)
+        o.put("finishReason", finishReason)
+        o.put("elapsedSec", (tMs / 1000L).toInt())
+        o.put("elapsedMs", tMs)
+        o.put("budgetSec", if (mode == RunMode.AUTO) (c?.budgetSec() ?: 0) else 0)
+        o.put("remainingSec", if (mode == RunMode.AUTO && running) ((c?.remainingMs(now) ?: 0L) / 1000L).toInt() else JSONObject.NULL)
+        o.put("lockedOut", now < lockedUntilMono)
+        val phase = JSONObject()
+        if (running) {
+            if (mode == RunMode.AUTO && c != null && step != null) {
+                phase.put("kind", step.kind.name.lowercase())
+                phase.put("title", step.title)
+                phase.put("next", c.nextLabel())
+                phase.put("stressor", step.stressor ?: JSONObject.NULL)
+                phase.put("level", round1(step.level))
+                phase.put("trialNo", step.trialNo)
+                phase.put("isSham", step.isSham)
+                phase.put("combo", JSONArray(step.combo))
+                phase.put("comboLevels", JSONArray(step.comboLevels.map { round1(it) }))
+            } else {
+                phase.put("kind", if (stopping) "ramp_down" else "manual")
+                phase.put("title", if (stopping) "ramp-down — stopping stress" else manualTitle())
+                phase.put("next", if (stopping) "end report" else manualNextText(now))
+            }
+        } else if (finished) {
+            phase.put("kind", "finished")
+            phase.put("title", "session complete")
+        } else {
+            phase.put("kind", "idle")
+            phase.put("title", "idle")
+        }
+        o.put("phase", phase)
+        o.put("intensities", JSONObject().also { j -> intensities.forEach { (k, v) -> j.put(k, round1(v)) } })
+        o.put("targets", JSONObject().also { j -> effectiveTargets.forEach { (k, v) -> j.put(k, round1(v)) } })
+        o.put("activeStressors", JSONArray(intensities.filter { it.value > 0.5f }.keys.toList()))
+        lastSample?.let { o.put("telemetry", it.toJson()) }
+        val evObj = JSONObject()
+        val activeEvents = events.filter { !it.undone }
+        evObj.put("count", activeEvents.size)
+        evObj.put("total", events.size)
+        evObj.put("last", activeEvents.lastOrNull()?.let { e ->
+            JSONObject()
+                .put("id", e.id).put("source", e.source).put("tMs", e.tMs).put("phaseText", e.phaseText)
+                .put("stepStressor", e.stepStressor ?: JSONObject.NULL).put("stepLevel", e.stepLevel ?: JSONObject.NULL)
+                .put("isSham", e.isSham).put("attribution", e.attribution)
+                .put("intensities", JSONObject().also { j -> e.intensities.forEach { (k, v) -> j.put(k, round1(v)) } })
+                .put("snapshotComplete", e.snapshotComplete)
+        } ?: JSONObject.NULL)
+        o.put("events", evObj)
+        o.put("objectiveGaps", JSONObject().put("count", gaps.size).put("last", gaps.lastOrNull()?.let { g ->
+            JSONObject().put("tStartMs", g.tStartMs).put("durationMs", g.durationMs).put("phaseText", g.phaseText)
+        } ?: JSONObject.NULL))
+        o.put("safety", JSONObject().put("ok", safetyOk).put("status", safetyText).put("violations", JSONArray(violations.map { JSONObject().put("tMs", it.tMs).put("reason", it.reason) })))
+        o.put("capture", JSONObject().put("state", captureStateText).put("listening", captureListening).put("gapActive", gapActive).put("dbfs", currentDbfs?.let { round1(it) } ?: JSONObject.NULL))
+        o.put("thresholds", thresholdsJson(c))
+        o.put("combos", c?.combosJson() ?: JSONArray())
+        o.put("combosSkippedReason", c?.combosSkippedReason ?: "")
+        o.put("buttonMode", effectiveButtonMode)
+        o.put("overlayActive", overlayActive)
+        o.put("step", JSONObject().put("kind", step?.kind?.name?.lowercase() ?: JSONObject.NULL).put("stressor", step?.stressor ?: JSONObject.NULL).put("levelIdx", step?.levelIdx ?: -1).put("level", step?.level ?: 0f).put("trialNo", step?.trialNo ?: 0))
+        o.put("cpuWorkers", modules[Stressors.CPU]?.workerCount ?: 0)
+        o.put("reduceEffects", reduceEffects)
+        val repId = runId
+        o.put(
+            "report",
+            if (repId != null) JSONObject().put("runId", repId).put("available", File(File(Paths.runsDir(appCtx), repId), "report.json").exists())
+            else JSONObject().put("available", false)
+        )
+        o.put("lastClipboardCopy", if (clipboardAtWall > 0) JSONObject().put("atWallMs", clipboardAtWall).put("kind", clipboardKind).put("chars", clipboardChars) else JSONObject.NULL)
+        return o
+    }
+
+    private fun thresholdsJson(c: AutoController?): JSONArray {
+        val arr = JSONArray()
+        c?.thresholds()?.forEach { t ->
+            arr.put(
+                JSONObject()
+                    .put("stressor", t.stressor)
+                    .put("tested", t.tested)
+                    .put("levels", JSONArray(t.levels.map { round1(it) }))
+                    .put("trials", JSONArray(t.trials))
+                    .put("cutOuts", JSONArray(t.cutOuts))
+                    .put("confirmedLevel", t.confirmedLevel?.let { round1(it) } ?: JSONObject.NULL)
+                    .put("borderlineLevel", t.borderlineLevel?.let { round1(it) } ?: JSONObject.NULL)
+                    .put("reversals", t.reversals)
+                    .put("screenTaps", t.screenTaps)
+                    .put("shamTaps", t.shamTaps)
+                    .put("shamDone", t.shamDone)
+                    .put("maxLevelTested", t.maxLevelTested?.let { round1(it) } ?: JSONObject.NULL)
+                    .put("reproducible", t.reproducible)
+                    .put("outcome", t.outcome)
+            )
+        }
+        return arr
+    }
+
+    private fun writeStateFile(now: Long) {
+        if (!::appCtx.isInitialized) return
+        try {
+            val json = synchronized(lock) { buildStateJson(now) }
+            Paths.writeAtomic(Paths.file(appCtx, "state.json"), json.toString())
+        } catch (t: Throwable) {
+            Log.e(TAG, "state write failed", t)
+        }
+    }
+
+    /** Compact live state JSON for adb queries (cmd state). */
+    fun stateForAdb(): String = synchronized(lock) { buildStateJson().toString() }
+
+    fun thresholdsForAdb(): String = synchronized(lock) { thresholdsJson(autoController).toString() }
+
+    /** Recent cut-out events without the heavy snapshots (snapshots stay in events.jsonl / report.json). */
+    fun eventsForAdb(): String = synchronized(lock) {
+        val arr = JSONArray()
+        for (e in events) {
+            arr.put(
+                JSONObject()
+                    .put("id", e.id).put("source", e.source).put("tMs", e.tMs).put("phaseKind", e.phaseKind).put("phaseText", e.phaseText)
+                    .put("stepStressor", e.stepStressor ?: JSONObject.NULL).put("stepLevel", e.stepLevel ?: JSONObject.NULL)
+                    .put("stepKind", e.stepKind).put("isSham", e.isSham).put("combo", JSONArray(e.combo))
+                    .put("intensities", JSONObject().also { j -> e.intensities.forEach { (k, v) -> j.put(k, round1(v)) } })
+                    .put("attribution", e.attribution).put("undone", e.undone)
+                    .put("preSnapshotSamples", e.preSnapshot.size).put("postSnapshotSamples", e.postSnapshot.size)
+            )
+        }
+        arr.toString()
+    }
+
+    /** Last [n] telemetry samples as a JSON array (for quick adb checks; full stream via telemetry.jsonl). */
+    fun telemetryTailForAdb(n: Int = 5): String = synchronized(lock) {
+        val arr = JSONArray()
+        for (s in ring.toList().takeLast(n.coerceIn(1, RING_SIZE))) arr.put(s.toJson())
+        arr.toString()
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Reports / clipboard / settings glue
+    // ---------------------------------------------------------------------------------------
+
+    fun reportJsonFor(runId: String?): String? {
+        return if (runId == null) {
+            _report.value ?: Paths.readText(Paths.file(appCtx, "report.json"))
+        } else {
+            Paths.readText(File(File(Paths.runsDir(appCtx), runId), "report.json"))
+        }
+    }
+
+    fun noteClipboardCopy(kind: String, chars: Int) {
+        synchronized(lock) {
+            clipboardAtWall = System.currentTimeMillis()
+            clipboardKind = kind
+            clipboardChars = chars
+            if (running) {
+                publishUi(SystemClock.elapsedRealtime())
+                writeStateFile(SystemClock.elapsedRealtime())
+            } else if (finished) {
+                writeStateFile(SystemClock.elapsedRealtime())
+            }
+        }
+    }
+
+    fun setOverlayActive(active: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            if (overlayActive == active) return
+            overlayActive = active
+            if (running) {
+                publishUi(now)
+                writeStateFile(now)
+            }
+        }
+    }
+
+    fun setButtonMode(mode: String) {
+        synchronized(lock) {
+            if (!running) return
+            effectiveButtonMode = mode
+        }
+    }
+
+    fun onTrimMemory(level: Int) {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            if (!running) return
+            trimEvents.add(((now - runStartMono).coerceAtLeast(0L)) to level)
+            Log.i(TAG, "onTrimMemory level=$level during run (${trimEvents.size} total)")
+        }
+    }
+
+    fun clearHistory() {
+        synchronized(lock) {
+            if (running) return
+            try {
+                Paths.runsDir(appCtx).listFiles()?.forEach { it.deleteRecursively() }
+                listOf(
+                    "report.json", "report.pdf", "report.txt", "telemetry.csv", "events.csv", "thresholds.csv",
+                    "telemetry.jsonl", "events.jsonl", "state.json"
+                ).forEach { File(Paths.root(appCtx), it).delete() }
+                _report.value = null
+                finished = false
+                runId = null
+                mode = null
+                _ui.value = UiState(
+                    finished = false,
+                    phaseTitle = "idle",
+                    safetyText = "safety watchdogs idle",
+                    captureState = captureStateText
+                )
+            } catch (t: Throwable) {
+                Log.e(TAG, "clear history failed", t)
+            }
+        }
+    }
+
+    fun latestRunIds(): List<String> = Paths.listRunIds(appCtx)
+
+    fun runDir(runId: String): File = File(Paths.runsDir(appCtx), runId)
+
+    fun rootFile(name: String): File = Paths.file(appCtx, name)
+
+    fun reportTextFor(runId: String?): String? =
+        if (runId == null) Paths.readText(Paths.file(appCtx, "report.txt"))
+        else Paths.readText(File(File(Paths.runsDir(appCtx), runId), "report.txt"))
+
+    fun reportRunIds(): List<String> = Paths.listRunIds(appCtx)
+
+    // ---------------------------------------------------------------------------------------
+    // Objective detection (MediaProjection + AudioPlaybackCapture)
+    // ---------------------------------------------------------------------------------------
+
+    fun startCapture(resultCode: Int, data: Intent): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            try {
+                stopCaptureInternal()
+                val mpm = appCtx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                val projection = mpm.getMediaProjection(resultCode, data)
+                if (projection == null) {
+                    captureStateText = "unavailable: screen/audio capture consent missing"
+                    captureListening = false
+                    if (running) publishUi(now)
+                    writeStateFile(now)
+                    return false
+                }
+                gapActive = false
+                val det = AudioGapDetector(appCtx, projection, object : AudioGapDetector.Listener {
+                    override fun onState(state: String) {
+                        val t = SystemClock.elapsedRealtime()
+                        synchronized(lock) {
+                            captureStateText = state
+                            captureListening = state.startsWith("listening")
+                            if (state.startsWith("stopped") || state.startsWith("unavailable")) {
+                                captureListening = false
+                                gapActive = false
+                            }
+                            if (running) {
+                                publishUi(t)
+                                writeStateFile(t)
+                            } else {
+                                publishUi(t)
+                            }
+                        }
+                    }
+
+                    override fun onLevel(dbfs: Float?) {
+                        currentDbfs = dbfs
+                    }
+
+                    override fun onGapStart(monoMs: Long) {
+                        synchronized(lock) { gapActive = true }
+                    }
+
+                    override fun onGapEnd(startMonoMs: Long, endMonoMs: Long, durationMs: Long, minDbfs: Float) {
+                        val t = SystemClock.elapsedRealtime()
+                        synchronized(lock) {
+                            gapActive = false
+                            if (!running) return
+                            val startMs = (startMonoMs - runStartMono).coerceAtLeast(0L)
+                            val endMs = (endMonoMs - runStartMono).coerceAtLeast(startMs)
+                            if (endMs <= 0L) return
+                            val rec = GapRecord(
+                                id = ++gapSeq,
+                                tStartMs = startMs,
+                                tEndMs = endMs,
+                                durationMs = durationMs,
+                                minDbfs = minDbfs,
+                                phaseText = if (mode == RunMode.AUTO) (currentStep?.title ?: "") else manualTitle(),
+                                intensities = intensities.toMap(),
+                                wallMs = System.currentTimeMillis()
+                            )
+                            gaps.add(rec)
+                            Log.i(TAG, "objective gap #${rec.id} at ${startMs}ms lasting ${durationMs}ms (min ${"%.1f".format(minDbfs)} dBFS)")
+                        }
+                    }
+                })
+                detector = det
+                captureStateText = "starting"
+                det.start()
+                if (running) publishUi(now)
+                return true
+            } catch (e: Exception) {
+                captureStateText = "unavailable: ${e.javaClass.simpleName}: ${e.message ?: ""}"
+                captureListening = false
+                Log.e(TAG, "capture start failed", e)
+                if (running) publishUi(now)
+                writeStateFile(now)
+                return false
+            }
+        }
+    }
+
+    fun stopCapture() {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            stopCaptureInternal()
+            captureStateText = "tap-only (objective detection off)"
+            captureListening = false
+            gapActive = false
+            currentDbfs = null
+            if (running) publishUi(now)
+            writeStateFile(now)
+        }
+    }
+
+    private fun stopCaptureInternal() {
+        try {
+            detector?.stop()
+        } catch (_: Exception) {
+        }
+        detector = null
+        gapActive = false
+    }
+
+    fun captureText(): String = captureStateText
+}
