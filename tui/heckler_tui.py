@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.5.0"
+TUI_VERSION = "2.6.0"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -330,6 +330,8 @@ class DemoState:
         self.active_audio_title = "Defect_ 4_ - 1 Hour Soundfield"
         self.active_audio_artist = ""
         self.audio_mode = "plugin"
+        self.monitor_cpu = False
+        self.monitor_mem = False
         self.device = "Galaxy A05s (sim) · Android 14 · 8c · 3.6 GB"
         self.agent = "heckler-agent 1.2.1-draft (mock adb)"
         self.run_id = "20261226-1830-demo"
@@ -1514,6 +1516,8 @@ class LiveState(DemoState):
         self.active_audio_title = ""
         self.active_audio_artist = ""
         self.audio_mode = "none"
+        self.monitor_cpu = False
+        self.monitor_mem = False
 
     def _reset_run(self) -> None:
         self.events = []
@@ -1599,6 +1603,10 @@ class LiveState(DemoState):
                     f"connected to heckler-agent {st.get('version') or '?'} · monitor mode (no active run · telemetry 1 Hz)"))
         self.run_id = run_id
         self.mode = st.get("mode") or ""
+        ms = st.get("monitorStress") or {}
+        if isinstance(ms, dict):
+            self.monitor_cpu = bool(ms.get("cpu", False))
+            self.monitor_mem = bool(ms.get("memory", False))
         self.running = bool(st.get("running"))
         self.finished = bool(st.get("finished"))
         self.finish_reason = st.get("finishReason") or ""
@@ -2489,6 +2497,9 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
         key("b", "prepare player (plugin: play + bg off)", "plugin")
         key("c", "toggle app churn (monitor / run)", "events")
         key("o", "toggle objective gap capture (ADB)", "capture")
+        if not demo.running:
+            key("1", "monitor CPU 100% " + ("ON" if demo.monitor_cpu else "off"), "warn" if demo.monitor_cpu else "agent")
+            key("2", "monitor memory 100% " + ("ON" if demo.monitor_mem else "off"), "warn" if demo.monitor_mem else "agent")
     key("n", "add note (command)")
     key(":", "command line")
     out.append([])
@@ -2546,6 +2557,10 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     out.append([Seg("  button: ", "dim"), Seg("overlay" if demo.is_live else "overlay (sim)", "default")])
     out.append([Seg("  capture: ", "dim"),
                 Seg("ON — listening" if demo.capture_ok else "OFF — tap-only", "capture")])
+    out.append([Seg("  monitor CPU: ", "dim"),
+                Seg("ON 100%" if demo.monitor_cpu else "off", "warn" if demo.monitor_cpu else "dim")])
+    out.append([Seg("  monitor mem: ", "dim"),
+                Seg("ON 100%" if demo.monitor_mem else "off", "warn" if demo.monitor_mem else "dim")])
     wifi = bool(getattr(demo, "wifi_active", False))
     mobile = bool(getattr(demo, "mobile_active", False))
     out.append([Seg("  Wi-Fi: ", "dim"), Seg("ON" if wifi else "OFF", "warn" if wifi else "dim")])
@@ -3119,6 +3134,9 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
         key(left, "b", "prepare player (play+bg off)", "plugin")
         key(left, "c", "toggle app churn (monitor / run)", "events")
         key(left, "o", "toggle objective gap capture (ADB)", "capture")
+        if not demo.running:
+            key(left, "1", "monitor CPU 100% " + ("ON" if demo.monitor_cpu else "off"), "warn" if demo.monitor_cpu else "agent")
+            key(left, "2", "monitor memory 100% " + ("ON" if demo.monitor_mem else "off"), "warn" if demo.monitor_mem else "agent")
     else:
         key(left, "p", "pause / resume demo" + (" [paused]" if demo.paused else ""))
     key(left, "f", "freeze view" + (" [frozen]" if frozen else ""))
@@ -3175,6 +3193,10 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
     right.append([Seg("  button: ", "dim"), Seg("overlay" if demo.is_live else "overlay (sim)", "default")])
     right.append([Seg("  capture: ", "dim"),
                   Seg("ON — listening" if demo.capture_ok else "OFF — tap-only", "capture")])
+    right.append([Seg("  monitor CPU: ", "dim"),
+                  Seg("ON 100%" if demo.monitor_cpu else "off", "warn" if demo.monitor_cpu else "dim")])
+    right.append([Seg("  monitor mem: ", "dim"),
+                  Seg("ON 100%" if demo.monitor_mem else "off", "warn" if demo.monitor_mem else "dim")])
     if demo.is_live and getattr(demo, "churn_info", ""):
         ch = demo.churn_info
         right.append([Seg("  churn: ", "dim"), Seg(ch[:max(12, colw2 - 9)], "events" if ch.startswith(("ON", "ARMED")) else "dim")])
@@ -3547,6 +3569,8 @@ HELP_SECTIONS = [
         ("b", "live mode only: ask plugin to prepare the player (play + background scans/song detection off)"),
         ("c", "live mode only: toggle app churn (monitor mode starts/stops launches; a=no churn, A=with churn)"),
         ("o", "live mode only: toggle objective gap capture in monitor mode via ADB; tests auto-enable it"),
+        ("1", "live monitor mode only: toggle full CPU load 100% (disabled for tests and stays off afterwards)"),
+        ("2", "live monitor mode only: toggle full memory load 100% (disabled for tests and stays off afterwards)"),
         ("p", "live mode only: toggle PROBE view (plugin telemetry / preflight status)"),
         ("preflight / check", "command line: run the plugin preflight check without starting"),
         ("s  s", "stop the run (second press within 2 s confirms)"),
@@ -4074,6 +4098,23 @@ class AppState:
     def toggle_capture(self) -> str:
         return self.set_capture(not self.capture_monitor)
 
+    def toggle_monitor_load(self, which: str) -> str:
+        if not self.live or self.backend is None:
+            return "monitor load is only available in live mode"
+        if self.demo.running:
+            return "run active — monitor CPU/memory loads stay off during tests"
+        if which == "cpu":
+            want = not bool(getattr(self.demo, "monitor_cpu", False))
+            cmd = "monitor_cpu_on" if want else "monitor_cpu_off"
+            self.demo.monitor_cpu = want
+            r = self._agent_cmd(cmd)
+            return f"monitor CPU 100% {'ON' if want else 'OFF'} → {r}"
+        want = not bool(getattr(self.demo, "monitor_mem", False))
+        cmd = "monitor_mem_on" if want else "monitor_mem_off"
+        self.demo.monitor_mem = want
+        r = self._agent_cmd(cmd)
+        return f"monitor memory 100% {'ON' if want else 'OFF'} → {r}"
+
     def sync_capture(self, run_now: bool, prev_run_active: bool) -> None:
         if not self.live or self.backend is None:
             return
@@ -4302,6 +4343,12 @@ class AppState:
             return "not connected"
         backend = self.backend
         extra = getattr(self, "auto_args", []) if cmd == "start_auto" else None
+        had_monitor_load = bool(getattr(self.demo, "monitor_cpu", False) or getattr(self.demo, "monitor_mem", False))
+        if cmd in ("start_auto", "start_manual"):
+            self.demo.monitor_cpu = False
+            self.demo.monitor_mem = False
+            if had_monitor_load:
+                self.demo.add_log("INFO", "host", "monitor CPU/memory load disabled for test — stays off until re-enabled")
         if with_capture and cmd in ("start_auto", "start_manual"):
             self.capture_run_override = True
         if self.audio_mode() == "pluginless":
@@ -4311,6 +4358,12 @@ class AppState:
                               f"objective gap capture is the only automatic dropout detection")
 
         def work() -> None:
+            if had_monitor_load:
+                for _cmd in ("monitor_cpu_off", "monitor_mem_off"):
+                    try:
+                        backend.broadcast(_cmd, timeout=3.0)
+                    except Exception:
+                        pass
             cap_res = ""
             if with_capture:
                 try:
@@ -4500,6 +4553,16 @@ class AppState:
                 self.set_msg(self.toggle_capture())
             else:
                 self.set_msg("objective gap capture is only available in live mode")
+        elif ch == ord("1"):
+            if self.live:
+                self.set_msg(self.toggle_monitor_load("cpu"))
+            else:
+                self.set_msg("monitor load is only available in live mode")
+        elif ch == ord("2"):
+            if self.live:
+                self.set_msg(self.toggle_monitor_load("memory"))
+            else:
+                self.set_msg("monitor load is only available in live mode")
         elif ch == ord("p"):
             if self.live:
                 self.probe_view = not self.probe_view
@@ -4730,6 +4793,9 @@ class AppState:
                     self.set_msg(self.set_capture(a == "on"))
                 else:
                     self.set_msg(self.toggle_capture())
+                return
+            if cmd in ("monitor_cpu", "monitor_mem", "monitor_memory"):
+                self.set_msg(self.toggle_monitor_load("cpu" if cmd == "monitor_cpu" else "memory"))
                 return
             if cmd in ("pause", "resume", "restart"):
                 self.set_msg(f"{cmd} is demo-only")

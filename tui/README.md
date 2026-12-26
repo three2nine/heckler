@@ -100,6 +100,10 @@ heckler-tui (pi5) --ssh--> stefan@10.0.1.9 --adb--> Samsung phone --> heckler-ag
   `p` = toggle PROBE view, `b` = plugin prepare (play + background scans off),
   `o` = toggle objective gap capture in monitor mode via ADB (appops
   PROJECT_MEDIA allow + `AdbStartActivity cmd=capture_on` / `capture_stop`),
+  `1` = toggle full monitor-mode CPU load 100%, `2` = toggle full
+  monitor-mode memory load 100% (only while no run is active; starting any
+  test disables both and they stay off afterwards until the user presses 1/2
+  again; agent safety watchdogs remain active and stop them on a limit hit),
   `a` = preflight check then start auto via `AdbStartActivity`, `A` = auto
   with app churn, `m` = preflight check then start manual; every test start
   automatically enables objective gap capture via ADB first (and restores the
@@ -108,7 +112,7 @@ heckler-tui (pi5) --ssh--> stefan@10.0.1.9 --adb--> Samsung phone --> heckler-ag
 - commands: `:tap`, `:undo`, `:delete_last`, `:stop`, `:audio_stop`,
   `:audio_continue`, `:start_auto [force]`, `:start_manual [force]`,
   `:preflight`, `:prepare`, `:plugin play|background_off|prepare`,
-  `:capture [on|off]` / `:objective` (same as `o`),
+  `:capture [on|off]` / `:objective` (same as `o`), `:monitor_cpu` / `:monitor_mem` (same as 1/2),
   `:note <text>`, `:freeze`, `:follow`, `:clear`
 - plugin control: `b` / `:prepare` broadcasts `dev.stefan.heckler.PLUGIN_CONTROL`
   `cmd=prepare` to the plugin app (`plugin_package` in config): it starts

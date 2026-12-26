@@ -81,6 +81,10 @@ class AdbCommandReceiver : BroadcastReceiver() {
                     Control.disableCapture(ctx)
                     "capture stopped"
                 }
+                "monitor_cpu_on" -> Engine.setMonitorStress(cpu = true)
+                "monitor_cpu_off" -> Engine.setMonitorStress(cpu = false)
+                "monitor_mem_on" -> Engine.setMonitorStress(memory = true)
+                "monitor_mem_off" -> Engine.setMonitorStress(memory = false)
                 "keep_awake_on" -> {
                     Control.setKeepAwake(ctx, true)
                     "keep awake on"
@@ -89,7 +93,7 @@ class AdbCommandReceiver : BroadcastReceiver() {
                     Control.setKeepAwake(ctx, false)
                     "keep awake off"
                 }
-                else -> "unknown cmd '$cmd'. supported: ping, state, snapshot, report, events, thresholds, telemetry, start_manual, start_auto, stop, tap, undo, delete_last, audio_stop, audio_continue, marker, capture_stop, keep_awake_on, keep_awake_off"
+                else -> "unknown cmd '$cmd'. supported: ping, state, snapshot, report, events, thresholds, telemetry, start_manual, start_auto, stop, tap, undo, delete_last, audio_stop, audio_continue, marker, capture_stop, keep_awake_on, keep_awake_off, monitor_cpu_on, monitor_cpu_off, monitor_mem_on, monitor_mem_off"
             }
         } catch (t: Throwable) {
             "error: ${t.javaClass.simpleName}: ${t.message}"

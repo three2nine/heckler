@@ -163,6 +163,9 @@ object Engine {
     private var captureListening = false
     private var gapActive = false
     private var monitorStartMono = 0L
+    private var monitorCpuOn = false
+    private var monitorMemOn = false
+    private var monitorStressConfigured = false
     @Volatile private var currentDbfs: Float? = null
 
     private var clipboardAtWall = 0L
@@ -234,6 +237,7 @@ object Engine {
     ): Boolean {
         synchronized(lock) {
             if (running) return false
+            stopMonitorStressLocked()
             val now = prepareRun(RunMode.MANUAL)
             this.manualCfg = cfg
             this.autoCfg = null
@@ -286,6 +290,7 @@ object Engine {
     ): Boolean {
         synchronized(lock) {
             if (running) return false
+            stopMonitorStressLocked()
             val seed = if (cfg.seed != 0L) cfg.seed else (System.currentTimeMillis() and 0x7FFFFFFFL)
             val eff = cfg.copy(seed = seed, enabledStressors = cfg.enabledStressors.filter { Stressors.isValid(it) }.distinct())
             if (eff.enabledStressors.isEmpty()) return false
@@ -409,6 +414,7 @@ object Engine {
         synchronized(lock) {
             if (!running) {
                 idleTelemetryTick(now)
+                monitorSafetyTick(now)
                 return
             }
             val tMs = (now - runStartMono).coerceAtLeast(0L)
@@ -470,10 +476,13 @@ object Engine {
         lastTelemetryMono = now
         try {
             val collector = telemetryCollector ?: TelemetryCollector(appCtx).also { telemetryCollector = it }
-            val base = collector.sample(sampleSeq++, 0L, emptyMap(), captureStateText, gapActive, currentDbfs)
+            val mInt = LinkedHashMap<String, Float>()
+            if (monitorCpuOn) mInt[Stressors.CPU] = 100f
+            if (monitorMemOn) mInt[Stressors.MEMORY] = 100f
+            val base = collector.sample(sampleSeq++, 0L, mInt, captureStateText, gapActive, currentDbfs)
             lastSample = base.copy(
                 gpuGl = false,
-                workers = 0,
+                workers = if (monitorCpuOn) (modules[Stressors.CPU]?.workerCount ?: 0) else 0,
                 ioWriteMb = 0f,
                 ioReadMb = 0f,
                 netBytes = 0L,
@@ -487,6 +496,117 @@ object Engine {
             }
         } catch (t: Throwable) {
             Log.e(TAG, "idle telemetry sample failed", t)
+        }
+    }
+
+    /** Monitor-mode full stress: CPU 100% and/or memory 100% without starting a test run. */
+    fun setMonitorStress(cpu: Boolean? = null, memory: Boolean? = null): String {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            if (running || stopping) return "ignored (run active — monitor loads disabled during tests)"
+            if (cpu != null) monitorCpuOn = cpu
+            if (memory != null) monitorMemOn = memory
+            if (!monitorCpuOn && !monitorMemOn) {
+                try { modules[Stressors.CPU]?.stop() } catch (t: Throwable) { Log.e(TAG, "monitor cpu stop failed", t) }
+                try { modules[Stressors.MEMORY]?.stop() } catch (t: Throwable) { Log.e(TAG, "monitor mem stop failed", t) }
+                monitorStressConfigured = false
+                safetyOk = true
+                safetyText = "safety watchdogs idle"
+                lastTelemetryMono = 0L
+                publishUi(now)
+                writeStateFile(now)
+                return "monitor stress off (cpu=false memory=false)"
+            }
+            if (!monitorStressConfigured) {
+                try {
+                    val st = SettingsStore.current
+                    val opts = st.autoOptions
+                    this.safety = st.safety
+                    modules[Stressors.CPU]?.configure(
+                        appCtx,
+                        mapOf("workers" to opts.cpuWorkers.toString(), "cluster" to opts.cpuCluster, "load" to opts.cpuLoad),
+                        opts, st.safety
+                    )
+                    modules[Stressors.MEMORY]?.configure(
+                        appCtx,
+                        mapOf("floorMb" to opts.memoryFloorMb.toString()),
+                        opts, st.safety
+                    )
+                    monitorStressConfigured = true
+                } catch (t: Throwable) {
+                    Log.e(TAG, "monitor stress configure failed", t)
+                }
+            }
+            try {
+                if (monitorCpuOn) modules[Stressors.CPU]?.apply(100f) else modules[Stressors.CPU]?.stop()
+                if (monitorMemOn) modules[Stressors.MEMORY]?.apply(100f) else modules[Stressors.MEMORY]?.stop()
+            } catch (t: Throwable) {
+                Log.e(TAG, "monitor stress apply failed", t)
+            }
+            safetyOk = true
+            safetyText = "monitor stress active · watchdogs active · battery temp limit ${cleanNumber(safety.maxBatteryTempC)}°C · soc zone limit ${cleanNumber(safety.maxThermalZoneC)}°C · memory floor ${safety.minMemAvailableMb} MB"
+            lastTelemetryMono = 0L
+            lastIdleStateWriteMono = 0L
+            publishUi(now)
+            writeStateFile(now)
+            Log.i(TAG, "monitor stress set: cpu=$monitorCpuOn memory=$monitorMemOn")
+            return "monitor stress: cpu=${if (monitorCpuOn) "ON 100%" else "off"} memory=${if (monitorMemOn) "ON 100%" else "off"}"
+        }
+    }
+
+    private fun stopMonitorStressLocked() {
+        val had = monitorCpuOn || monitorMemOn || monitorStressConfigured
+        monitorCpuOn = false
+        monitorMemOn = false
+        monitorStressConfigured = false
+        if (had) {
+            try { modules[Stressors.CPU]?.stop() } catch (_: Throwable) {}
+            try { modules[Stressors.MEMORY]?.stop() } catch (_: Throwable) {}
+            Log.i(TAG, "monitor stress stopped for test start")
+        }
+    }
+
+    private fun monitorSafetyTick(now: Long) {
+        if (!monitorCpuOn && !monitorMemOn) return
+        val s = lastSample ?: return
+        if (!safety.enabled) {
+            safetyOk = true
+            safetyText = "safety watchdogs disabled"
+            return
+        }
+        val viol = ArrayList<String>()
+        s.batteryTempC?.let {
+            if (it > safety.maxBatteryTempC) viol.add("battery temperature ${"%.1f".format(it)}°C above limit ${cleanNumber(safety.maxBatteryTempC)}°C")
+        }
+        s.thermalZoneMaxC?.let {
+            if (it > safety.maxThermalZoneC) viol.add("thermal zone ${"%.1f".format(it)}°C above limit ${cleanNumber(safety.maxThermalZoneC)}°C")
+        }
+        if (s.thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
+            viol.add("thermal status ${thermalLabel(s.thermalStatus)}")
+        }
+        if (s.batteryPct in 0 until safety.minBatteryPct) {
+            viol.add("battery ${s.batteryPct}% below limit ${safety.minBatteryPct}%")
+        }
+        if (s.memAvailableMb in 1 until safety.minMemAvailableMb) {
+            viol.add("available memory ${s.memAvailableMb} MB below floor ${safety.minMemAvailableMb} MB")
+        }
+        if (viol.isNotEmpty()) {
+            val reason = viol.joinToString("; ")
+            violations.add(ViolationRecord(0L, reason))
+            safetyOk = false
+            safetyText = "monitor limit hit: $reason — load stopped"
+            Log.w(TAG, "monitor safety stop: $reason")
+            monitorCpuOn = false
+            monitorMemOn = false
+            monitorStressConfigured = false
+            try { modules[Stressors.CPU]?.stop() } catch (_: Throwable) {}
+            try { modules[Stressors.MEMORY]?.stop() } catch (_: Throwable) {}
+            lastTelemetryMono = 0L
+            publishUi(now)
+            writeStateFile(now)
+        } else {
+            safetyOk = true
+            safetyText = "monitor stress active · watchdogs active · battery temp limit ${cleanNumber(safety.maxBatteryTempC)}°C · soc zone limit ${cleanNumber(safety.maxThermalZoneC)}°C · memory floor ${safety.minMemAvailableMb} MB"
         }
     }
 
@@ -1201,9 +1321,25 @@ object Engine {
             phase.put("title", "idle")
         }
         o.put("phase", phase)
-        o.put("intensities", JSONObject().also { j -> intensities.forEach { (k, v) -> j.put(k, round1(v)) } })
+        val stateInt = JSONObject()
+        val activeList = ArrayList<String>()
+        for (id in Stressors.ALL) {
+            var lvl = intensities[id] ?: 0f
+            if (!running) {
+                if (id == Stressors.CPU && monitorCpuOn) lvl = 100f
+                if (id == Stressors.MEMORY && monitorMemOn) lvl = 100f
+            }
+            stateInt.put(id, round1(lvl))
+            if (lvl > 0.5f) activeList.add(id)
+        }
+        o.put("intensities", stateInt)
         o.put("targets", JSONObject().also { j -> effectiveTargets.forEach { (k, v) -> j.put(k, round1(v)) } })
-        o.put("activeStressors", JSONArray(intensities.filter { it.value > 0.5f }.keys.toList()))
+        o.put("activeStressors", JSONArray(activeList))
+        o.put("monitorStress", JSONObject()
+            .put("cpu", monitorCpuOn)
+            .put("memory", monitorMemOn)
+            .put("active", monitorCpuOn || monitorMemOn)
+            .put("workers", if (monitorCpuOn) (modules[Stressors.CPU]?.workerCount ?: 0) else 0))
         lastSample?.let { o.put("telemetry", it.toJson()) }
         val evObj = JSONObject()
         val activeEvents = events.filter { !it.undone }
