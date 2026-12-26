@@ -111,7 +111,9 @@ heckler-tui (pi5) --ssh--> stefan@10.0.1.9 --adb--> Samsung phone --> heckler-ag
   again; agent safety watchdogs remain active and stop them on a limit hit;
   toggle state is optimistically held until the agent snapshot confirms it to
   avoid stale-snapshot inversion; dashboard MONITOR LOAD section and CONTROL
-  status show red/green control lights: red = load ON 100%, green = off),
+  status show red/green control lights: green = load ON 100%, red = off; the CPU
+  telemetry row shows the live worker count reported by the agent (8 workers with
+  monitor CPU load, 0 when off)),
   `a` = preflight check then start auto via `AdbStartActivity`, `A` = auto
   with app churn, `m` = preflight check then start manual; every test start
   automatically enables objective gap capture via ADB first (and restores the

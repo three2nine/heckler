@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.7.1"
+TUI_VERSION = "2.7.2"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -332,6 +332,7 @@ class DemoState:
         self.audio_mode = "plugin"
         self.monitor_cpu = False
         self.monitor_mem = False
+        self.monitor_workers = 0
         self.device = "Galaxy A05s (sim) · Android 14 · 8c · 3.6 GB"
         self.agent = "heckler-agent 1.2.1-draft (mock adb)"
         self.run_id = "20261226-1830-demo"
@@ -1518,6 +1519,7 @@ class LiveState(DemoState):
         self.audio_mode = "none"
         self.monitor_cpu = False
         self.monitor_mem = False
+        self.monitor_workers = 0
 
     def _reset_run(self) -> None:
         self.events = []
@@ -1607,6 +1609,7 @@ class LiveState(DemoState):
         if isinstance(ms, dict):
             self.monitor_cpu = bool(ms.get("cpu", False))
             self.monitor_mem = bool(ms.get("memory", False))
+            self.monitor_workers = self._inum(ms.get("workers"))
         self.running = bool(st.get("running"))
         self.finished = bool(st.get("finished"))
         self.finish_reason = st.get("finishReason") or ""
@@ -2025,8 +2028,9 @@ def build_analysis_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         out.append([Seg(" " * 14, "dim"), Seg(chart[1], sstyle)])
 
     cpu_style = "warn" if demo.cpu_now > 85 else "default"
+    cpu_workers = int(getattr(demo, "monitor_workers", 0) or 0) if demo.is_live else (1 if demo.intensities.get("cpu", 0) > 1 else 0)
     metric_row(f" {I_BOLT} CPU (app)", demo.cpu_hist, f"{demo.cpu_now:.0f} %",
-               f"freq {demo.freq_now:.0f}% · {1 if demo.intensities.get('cpu', 0) > 1 else 0} worker",
+               f"freq {demo.freq_now:.0f}% · {cpu_workers} worker",
                cpu_style, "warn" if demo.cpu_now > 85 else "agent")
 
     mem_style = "warn" if demo.mem_now < 600 else "default"
@@ -2501,8 +2505,8 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
         key("c", "toggle app churn (monitor / run)", "events")
         key("o", "toggle objective gap capture (ADB)", "capture")
         if not demo.running:
-            key("1", "monitor CPU 100% " + ("ON" if demo.monitor_cpu else "off"), "warn" if demo.monitor_cpu else "agent")
-            key("2", "monitor memory 100% " + ("ON" if demo.monitor_mem else "off"), "warn" if demo.monitor_mem else "agent")
+            key("1", "monitor CPU 100% " + ("ON" if demo.monitor_cpu else "off"), "good" if demo.monitor_cpu else "agent")
+            key("2", "monitor memory 100% " + ("ON" if demo.monitor_mem else "off"), "good" if demo.monitor_mem else "agent")
     key("n", "add note (command)")
     key(":", "command line")
     out.append([])
@@ -2561,11 +2565,11 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     out.append([Seg("  capture: ", "dim"),
                 Seg("ON — listening" if demo.capture_ok else "OFF — tap-only", "capture")])
     out.append([Seg("  monitor CPU: ", "dim"),
-                Seg(f"{I_CIRCLE} ", "bad" if demo.monitor_cpu else "green_hi"),
-                Seg("ON 100%" if demo.monitor_cpu else "off", "warn" if demo.monitor_cpu else "dim")])
+                Seg(f"{I_CIRCLE} ", "green_hi" if demo.monitor_cpu else "bad"),
+                Seg("ON 100%" if demo.monitor_cpu else "off", "good" if demo.monitor_cpu else "dim")])
     out.append([Seg("  monitor mem: ", "dim"),
-                Seg(f"{I_CIRCLE} ", "bad" if demo.monitor_mem else "green_hi"),
-                Seg("ON 100%" if demo.monitor_mem else "off", "warn" if demo.monitor_mem else "dim")])
+                Seg(f"{I_CIRCLE} ", "green_hi" if demo.monitor_mem else "bad"),
+                Seg("ON 100%" if demo.monitor_mem else "off", "good" if demo.monitor_mem else "dim")])
     wifi = bool(getattr(demo, "wifi_active", False))
     mobile = bool(getattr(demo, "mobile_active", False))
     out.append([Seg("  Wi-Fi: ", "dim"), Seg("ON" if wifi else "OFF", "warn" if wifi else "dim")])
@@ -2875,10 +2879,10 @@ def build_dashboard_lines(demo: DemoState, inner_w: int, include_now_playing: bo
     section("MONITOR LOAD")
     m_cpu = bool(getattr(demo, "monitor_cpu", False))
     m_mem = bool(getattr(demo, "monitor_mem", False))
-    item(I_BOLT, "CPU load", "ON 100%" if m_cpu else "off", "bad" if m_cpu else "dim",
-         "bad" if m_cpu else "good")
-    item(I_CHIP, "memory load", "ON 100%" if m_mem else "off", "bad" if m_mem else "dim",
-         "bad" if m_mem else "good")
+    item(I_BOLT, "CPU load", "ON 100%" if m_cpu else "off", "good" if m_cpu else "dim",
+         "good" if m_cpu else "bad")
+    item(I_CHIP, "memory load", "ON 100%" if m_mem else "off", "good" if m_mem else "dim",
+         "good" if m_mem else "bad")
 
     section("SAFETY")
     item(I_OK if demo.safety_ok else I_WARN, "safety", "ok" if demo.safety_ok else "LIMIT HIT",
@@ -3027,9 +3031,10 @@ def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         last_gap = f"last gap {demo.gaps[-1].duration_ms} ms @ {fmt_clock_time(demo.gaps[-1].t)}" if demo.gaps else "no gaps yet"
         audio_detail = last_gap
         audio_vstyle, audio_cstyle = ("warn" if demo.gap_active else "default"), "good"
+    cpu_workers = int(getattr(demo, "monitor_workers", 0) or 0) if demo.is_live else (1 if demo.intensities.get("cpu", 0) > 1 else 0)
     rows = [
         (f" {I_BOLT} CPU app", demo.cpu_hist, f"{demo.cpu_now:.0f} %",
-         f"freq {demo.freq_now:.0f}% · {1 if demo.intensities.get('cpu', 0) > 1 else 0} wrk", cpu_style,
+         f"freq {demo.freq_now:.0f}% · {cpu_workers} wrk", cpu_style,
          "warn" if demo.cpu_now > 85 else "agent", "%"),
         (f" {I_CHIP} Memory", demo.mem_hist, f"{demo.mem_now} MB",
          "avail · floor 450 MB", mem_style, "agent", "MB"),
@@ -3151,8 +3156,8 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
         key(left, "c", "toggle app churn (monitor / run)", "events")
         key(left, "o", "toggle objective gap capture (ADB)", "capture")
         if not demo.running:
-            key(left, "1", "monitor CPU 100% " + ("ON" if demo.monitor_cpu else "off"), "warn" if demo.monitor_cpu else "agent")
-            key(left, "2", "monitor memory 100% " + ("ON" if demo.monitor_mem else "off"), "warn" if demo.monitor_mem else "agent")
+            key(left, "1", "monitor CPU 100% " + ("ON" if demo.monitor_cpu else "off"), "good" if demo.monitor_cpu else "agent")
+            key(left, "2", "monitor memory 100% " + ("ON" if demo.monitor_mem else "off"), "good" if demo.monitor_mem else "agent")
     else:
         key(left, "p", "pause / resume demo" + (" [paused]" if demo.paused else ""))
     key(left, "f", "freeze view" + (" [frozen]" if frozen else ""))
@@ -3210,11 +3215,11 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
     right.append([Seg("  capture: ", "dim"),
                   Seg("ON — listening" if demo.capture_ok else "OFF — tap-only", "capture")])
     right.append([Seg("  monitor CPU: ", "dim"),
-                  Seg(f"{I_CIRCLE} ", "bad" if demo.monitor_cpu else "green_hi"),
-                  Seg("ON 100%" if demo.monitor_cpu else "off", "warn" if demo.monitor_cpu else "dim")])
+                  Seg(f"{I_CIRCLE} ", "green_hi" if demo.monitor_cpu else "bad"),
+                  Seg("ON 100%" if demo.monitor_cpu else "off", "good" if demo.monitor_cpu else "dim")])
     right.append([Seg("  monitor mem: ", "dim"),
-                  Seg(f"{I_CIRCLE} ", "bad" if demo.monitor_mem else "green_hi"),
-                  Seg("ON 100%" if demo.monitor_mem else "off", "warn" if demo.monitor_mem else "dim")])
+                  Seg(f"{I_CIRCLE} ", "green_hi" if demo.monitor_mem else "bad"),
+                  Seg("ON 100%" if demo.monitor_mem else "off", "good" if demo.monitor_mem else "dim")])
     if demo.is_live and getattr(demo, "churn_info", ""):
         ch = demo.churn_info
         right.append([Seg("  churn: ", "dim"), Seg(ch[:max(12, colw2 - 9)], "events" if ch.startswith(("ON", "ARMED")) else "dim")])
