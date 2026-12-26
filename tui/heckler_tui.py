@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.4.0"
+TUI_VERSION = "2.4.1"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -1825,10 +1825,10 @@ BIG_DIGITS = {
     "1": ["▀█ ", " █ ", "▀▀▀"],
     "2": ["▀▀█", "█▀▀", "▀▀▀"],
     "3": ["▀▀█", " ▀█", "▀▀▀"],
-    "4": ["█ █", "▀▀█", "  █"],
+    "4": ["█ █", "▀▀█", "  ▀"],
     "5": ["█▀▀", "▀▀█", "▀▀▀"],
     "6": ["█▀▀", "█▀█", "▀▀▀"],
-    "7": ["▀▀█", "  █", "  █"],
+    "7": ["▀▀█", "  █", "  ▀"],
     "8": ["█▀█", "█▀█", "▀▀▀"],
     "9": ["█▀█", "▀▀█", "▀▀▀"],
     ":": [" ", "█", " "],
@@ -1851,8 +1851,9 @@ def build_clock_lines(now: datetime | None = None) -> list[list[Seg]]:
             big[r] += glyph[r]
     out: list[list[Seg]] = []
     for r in range(3):
-        if r == 1:
-            line = [Seg(big[r], "clock"), Seg(" ", "default"), Seg(frac, "dim")]
+        if r == 2:
+            # hundredths on the bottom row, normal size, bright
+            line = [Seg(big[r], "clock"), Seg(" ", "default"), Seg(frac, "clock_frac")]
         else:
             line = [Seg(big[r], "clock"), Seg(" " * 4, "default")]
         out.append(pad_segments(line, CLOCK_W))
@@ -3405,7 +3406,7 @@ class CursesAttr:
             "key": bold | rev, "orange": bold,
             "agent": bold, "plugin": bold, "events": bold, "control": bold,
             "status": bold, "focus": bold, "capture": bold, "amber": bold, "green_hi": bold,
-            "clock": bold, "banner_on": rev | bold, "banner_off": rev | bold, "banner_gap": rev | bold,
+            "clock": bold, "clock_frac": 0, "banner_on": rev | bold, "banner_off": rev | bold, "banner_gap": rev | bold,
         }
         self.default_attr = self.map["default"]
         try:
@@ -3440,6 +3441,7 @@ class CursesAttr:
                     "focus": (251, 233),    # focused border
                     "capture": (175, 233),     # dragonPink — objective gap capture
                     "clock": (251, 233),       # bright white large clock digits
+                    "clock_frac": (251, 233),  # bright white normal-size hundredths
                     "amber": (214, 233),       # bright amber — distinguishable from green
                     "green_hi": (114, 233),    # strong bright green — dashboard Go circles
                     "banner_on": (233, 175),   # dark on dragonPink
@@ -3477,6 +3479,7 @@ class CursesAttr:
                     "focus": (curses.COLOR_WHITE, -1),
                     "capture": (curses.COLOR_MAGENTA, -1),
                     "clock": (curses.COLOR_WHITE, -1),
+                    "clock_frac": (curses.COLOR_WHITE, -1),
                     "amber": (curses.COLOR_YELLOW, -1),
                     "green_hi": (curses.COLOR_GREEN, -1),
                     "banner_on": (curses.COLOR_BLACK, curses.COLOR_MAGENTA),
@@ -3500,7 +3503,7 @@ class CursesAttr:
                 "key": bold | rev, "orange": bold,
                 "agent": bold, "plugin": bold, "events": bold, "control": bold,
                 "status": bold, "focus": bold, "capture": bold, "amber": bold, "green_hi": bold,
-                "clock": bold, "banner_on": rev | bold, "banner_off": rev | bold, "banner_gap": rev | bold,
+                "clock": bold, "clock_frac": 0, "banner_on": rev | bold, "banner_off": rev | bold, "banner_gap": rev | bold,
             }
             self.default_attr = 0
 
