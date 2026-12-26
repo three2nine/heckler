@@ -109,6 +109,7 @@ adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd 
 adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd undo    # undo last cutout (auto restores controller state)
 adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd delete_last  # delete last event (cutout or audio stop), repeatable
 adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd marker --es type app_launch --es detail "Camera"  # external timeline marker
+adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd keep_awake_on  # wake screen + hold screen wake lock (off: keep_awake_off)
 adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd stop    # smooth stop + report
 adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd capture_stop
 ```

@@ -95,4 +95,20 @@ object Control {
         Engine.init(ctx.applicationContext)
         Engine.stopCapture()
     }
+
+    fun setKeepAwake(ctx: Context, on: Boolean) {
+        Engine.init(ctx.applicationContext)
+        val intent = Intent(ctx, HecklerService::class.java)
+            .setAction(HecklerService.ACTION_KEEP_AWAKE)
+            .putExtra(HecklerService.EXTRA_KEEP_ON, on)
+        try {
+            if (on) {
+                ContextCompat.startForegroundService(ctx, intent)
+            } else {
+                ctx.startService(intent)
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "keep awake request failed", t)
+        }
+    }
 }

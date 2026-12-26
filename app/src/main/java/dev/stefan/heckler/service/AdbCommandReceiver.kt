@@ -81,7 +81,15 @@ class AdbCommandReceiver : BroadcastReceiver() {
                     Control.disableCapture(ctx)
                     "capture stopped"
                 }
-                else -> "unknown cmd '$cmd'. supported: ping, state, snapshot, report, events, thresholds, telemetry, start_manual, start_auto, stop, tap, undo, delete_last, audio_stop, audio_continue, marker, capture_stop"
+                "keep_awake_on" -> {
+                    Control.setKeepAwake(ctx, true)
+                    "keep awake on"
+                }
+                "keep_awake_off" -> {
+                    Control.setKeepAwake(ctx, false)
+                    "keep awake off"
+                }
+                else -> "unknown cmd '$cmd'. supported: ping, state, snapshot, report, events, thresholds, telemetry, start_manual, start_auto, stop, tap, undo, delete_last, audio_stop, audio_continue, marker, capture_stop, keep_awake_on, keep_awake_off"
             }
         } catch (t: Throwable) {
             "error: ${t.javaClass.simpleName}: ${t.message}"

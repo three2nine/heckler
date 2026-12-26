@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
@@ -38,6 +39,8 @@ class HecklerService : Service() {
         private const val TAG = "heckler"
         const val ACTION_SYNC = "dev.stefan.heckler.action.SYNC"
         const val ACTION_CAPTURE = "dev.stefan.heckler.action.CAPTURE"
+        const val ACTION_KEEP_AWAKE = "dev.stefan.heckler.action.KEEP_AWAKE"
+        const val EXTRA_KEEP_ON = "keep_on"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_DATA = "result_data"
         const val NOTIF_ID = 4201
@@ -56,6 +59,8 @@ class HecklerService : Service() {
     private var lastNotifAt = 0L
     private var wasRunning = false
     private var commandSeen = false
+    private var keepAwake = false
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private var overlayView: CutoutOverlayView? = null
     private var overlayParams: WindowManager.LayoutParams? = null
@@ -85,6 +90,23 @@ class HecklerService : Service() {
                     } catch (t: Throwable) {
                         Log.e(TAG, "foreground start failed", t)
                     }
+                } else {
+                    stopIfIdle()
+                }
+            }
+            ACTION_KEEP_AWAKE -> {
+                val on = intent.getBooleanExtra(EXTRA_KEEP_ON, false)
+                setKeepAwake(on)
+                val ui = Engine.ui.value
+                if (on) {
+                    try {
+                        ensureForeground(includeProjection = captureBusy(ui))
+                        updateNotification(ui, force = true)
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "keep awake foreground start failed", t)
+                    }
+                } else if (Engine.isRunning || captureBusy(ui)) {
+                    updateNotification(ui, force = true)
                 } else {
                     stopIfIdle()
                 }
@@ -124,7 +146,7 @@ class HecklerService : Service() {
         }
         wasRunning = ui.running
 
-        val needFg = ui.running || captureBusy(ui)
+        val needFg = ui.running || captureBusy(ui) || keepAwake
         if (needFg) {
             try {
                 if (!foregroundStarted || (captureBusy(ui) && !foregroundProjection)) {
@@ -150,7 +172,7 @@ class HecklerService : Service() {
         // doing so would race the foreground-service promotion of ACTION_SYNC / ACTION_CAPTURE.
         if (!commandSeen) return
         val ui = Engine.ui.value
-        if (!Engine.isRunning && !captureBusy(ui)) {
+        if (!Engine.isRunning && !captureBusy(ui) && !keepAwake) {
             hideOverlay()
             stopSelf()
         }
@@ -189,7 +211,7 @@ class HecklerService : Service() {
 
     private fun signature(ui: UiState): String = listOf(
         ui.running, ui.phaseTitle, ui.elapsedSec / 2, ui.events.count { !it.undone }, ui.captureState,
-        ui.telemetry?.batteryTempC, ui.overlayActive
+        ui.telemetry?.batteryTempC, ui.overlayActive, keepAwake
     ).joinToString("|")
 
     private fun updateNotification(ui: UiState, force: Boolean) {
@@ -255,6 +277,9 @@ class HecklerService : Service() {
             builder.setContentTitle("heckler — listening for media output")
             builder.setContentText("objective gap detection active · tap-only fallback available")
             builder.addAction(R.drawable.ic_stat_heckler, "STOP", stopIntent)
+        } else if (keepAwake) {
+            builder.setContentTitle("heckler — screen kept awake")
+            builder.setContentText("app churn / monitor active · screen will not sleep")
         } else {
             builder.setContentTitle("heckler")
             builder.setContentText("idle")
@@ -419,9 +444,31 @@ class HecklerService : Service() {
         }
     }
 
+    private fun setKeepAwake(on: Boolean) {
+        keepAwake = on
+        if (on) {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                @Suppress("DEPRECATION")
+                wakeLock = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
+                    "heckler:keep-awake"
+                ).apply { setReferenceCounted(false) }
+            }
+            wakeLock?.acquire(12 * 60 * 60 * 1000L)
+            Log.i(TAG, "keep awake ON")
+        } else {
+            wakeLock?.let { if (it.isHeld) it.release() }
+            Log.i(TAG, "keep awake OFF")
+        }
+    }
+
     override fun onDestroy() {
         scope.cancel()
         hideOverlay()
+        keepAwake = false
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
         if (foregroundStarted) {
             try {
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)

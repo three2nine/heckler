@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "1.7.0"
+TUI_VERSION = "1.7.1"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -3047,6 +3047,7 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
             if app.live and app.churn_worker is not None:
                 run_now = bool(app.demo.running)
                 app.sync_churn(run_now, str(getattr(app.demo, "phase_kind", "") or ""), prev_run_active)
+                app.sync_keep_awake(app.keep_awake_wanted())
                 prev_run_active = run_now
             if not app.frozen and not app.demo.is_live:
                 app.demo.advance(dt)
@@ -3115,6 +3116,11 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
                     backend.shell(["input", "keyevent", "KEYCODE_HOME"], timeout=4.0)
                 except Exception:
                     pass
+            if app.keep_awake_active:
+                try:
+                    backend.broadcast("keep_awake_off", timeout=3.0)
+                except Exception:
+                    pass
             try:
                 backend.shutdown_agent(was_running=bool(app.demo.running))
             except Exception:
@@ -3136,6 +3142,7 @@ class AppState:
         self.churn_monitor: bool = False          # c toggle: churn active in monitor mode
         self.run_churn_override: bool | None = None  # a=False (no churn), A=True (with churn), m=None (use c state)
         self.churn_worker: AppChurnWorker | None = None
+        self.keep_awake_active: bool = False
         self._churn_lock = threading.Lock()
         self._churn_events: list[tuple[str, str, str]] = []
         self.probe_view = False
@@ -3235,6 +3242,44 @@ class AppState:
                 return "app churn ON for this run (during stress phases)"
             return "app churn ON — launching apps now (monitor mode)"
         return "app churn OFF"
+
+    def keep_awake_wanted(self) -> bool:
+        """Keep the phone screen awake while churn is active (monitor c or A/with-churn test)."""
+        if not self.live or self.churn_worker is None:
+            return False
+        if self.demo.running:
+            return self.churn_effective()
+        return bool(self.churn_monitor and self.run_churn_override is not False)
+
+    def sync_keep_awake(self, want: bool) -> None:
+        if not self.live or self.backend is None:
+            return
+        if want == self.keep_awake_active:
+            return
+        self.keep_awake_active = want
+        self.demo.add_log("INFO", "host",
+                          "screen keep-awake ON — wake lock active (screen will not sleep)" if want
+                          else "screen keep-awake OFF")
+        backend = self.backend
+
+        def work() -> None:
+            try:
+                if want:
+                    backend.broadcast("keep_awake_on")
+                    try:
+                        backend.shell(["input", "keyevent", "KEYCODE_WAKEUP"], timeout=4.0)
+                    except Exception:
+                        pass
+                    try:
+                        backend.shell(["wm", "dismiss-keyguard"], timeout=4.0)
+                    except Exception:
+                        pass
+                else:
+                    backend.broadcast("keep_awake_off")
+            except Exception:
+                pass
+
+        threading.Thread(target=work, name="heckler-tui-keepawake", daemon=True).start()
 
     def _set_run_churn(self, with_churn: bool) -> None:
         """Set churn mode for the run about to start (a=False, A=True)."""

@@ -115,7 +115,11 @@ heckler-tui (pi5) --ssh--> stefan@10.0.1.9 --adb--> Samsung phone --> heckler-ag
   launch/HOME is sent to the agent as a timeline marker (recorded in
   `state.markers` and the report).
   - **Monitor mode**: `c` starts/stops app launches immediately, so app
-    switching can be observed without a stress run.
+    switching can be observed without a stress run. While churn is active
+    (`c` in monitor mode, or a test with app churn), the TUI wakes the screen
+    (`KEYCODE_WAKEUP` + dismiss-keyguard) and asks heckler-agent to hold a
+    screen wake lock (`keep_awake_on`), so the display stays on and cannot
+    sleep; `keep_awake_off` / run end / quit releases it.
   - **`a` (lowercase)** starts the Auto test **without app churn**; even if
     `c` was active in monitor mode, app launches are suspended for the whole
     run and restored to the previous monitor state when the run ends.
