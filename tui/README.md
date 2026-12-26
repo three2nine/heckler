@@ -113,7 +113,12 @@ heckler-tui (pi5) --ssh--> stefan@10.0.1.9 --adb--> Samsung phone --> heckler-ag
 - **app churn** (`c` / `:churn`): host-side adb orchestrator that launches
   configured apps, holds, resets to HOME/force-stop and repeats; each
   launch/HOME is sent to the agent as a timeline marker (recorded in
-  `state.markers` and the report). Config section `app_churn`:
+  `state.markers` and the report). `c` only **arms/disarms** it: in monitor
+  mode nothing is launched. While a test run is active, armed churn runs
+  during stress phases only (`screen`, `stair`, `soak`, `combo`, `manual`) and
+  stays paused (app sent to HOME) during baseline, sham control, recovery and
+  ramp-down; it stops automatically when the run ends. Config section
+  `app_churn`:
   `enabled` (auto-start when a run starts, auto-stop when it ends),
   `preset`: `core` (13 heavy non-audio-focus apps: ChatGPT, WhatsApp, Opera,
   Proton Mail, Google Photos/Maps/Earth, Chrome, Amazon Shopping, Dropbox,

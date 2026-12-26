@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "1.6.0"
+TUI_VERSION = "1.6.1"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -841,6 +841,10 @@ APP_CHURN_PRESETS = {
     ],
 }
 
+# Auto protocol phases in which app churn runs: stress phases only.
+# Baseline, sham control, recovery and ramp-down stay clean so comparisons remain valid.
+CHURN_ACTIVE_PHASES = {"screen", "stair", "soak", "combo", "manual"}
+
 DEFAULT_CHURN = {
     "enabled": False,        # auto-start app churn when a run starts (toggle manually with c)
     "preset": "core",        # core | observed | camera | custom (targets below)
@@ -959,6 +963,7 @@ class AppChurnWorker:
         self.cfg = cfg
         self.on_event = on_event
         self.stop_event = threading.Event()
+        self.pause_event = threading.Event()
         self.thread: threading.Thread | None = None
         self.active = False
         self.current = ""
@@ -1031,6 +1036,7 @@ class AppChurnWorker:
             self.on_event("WARN", "app_churn", "no valid targets configured")
             return False
         self.stop_event.clear()
+        self.pause_event.clear()
         self.active = True
         self.thread = threading.Thread(target=self._loop, name="heckler-tui-churn", daemon=True)
         self.thread.start()
@@ -1038,10 +1044,45 @@ class AppChurnWorker:
         return True
 
     def stop(self) -> None:
+        if self.stop_event.is_set():
+            return
         if not self.active and (self.thread is None or not self.thread.is_alive()):
             return
         self.stop_event.set()
         self.on_event("INFO", "app_churn", "stop requested")
+
+    def pause(self) -> None:
+        if not self.active or self.pause_event.is_set():
+            return
+        self.pause_event.set()
+        self.on_event("INFO", "app_churn", "paused (non-stress phase)")
+        try:
+            self._run(["shell", "input", "keyevent", "KEYCODE_HOME"])
+        except Exception:
+            pass
+
+    def resume(self) -> None:
+        if not self.active or not self.pause_event.is_set():
+            return
+        self.pause_event.clear()
+        self.on_event("INFO", "app_churn", "resumed (stress phase active)")
+
+    def _sleep(self, seconds: float) -> bool:
+        """Sleep up to seconds; returns False when stop requested or paused."""
+        end = time.monotonic() + max(0.0, seconds)
+        while not self.stop_event.is_set() and not self.pause_event.is_set():
+            rem = end - time.monotonic()
+            if rem <= 0:
+                return True
+            self.stop_event.wait(min(0.1, rem))
+        return False
+
+    def _wait_resumed(self) -> bool:
+        while not self.stop_event.is_set():
+            if not self.pause_event.is_set():
+                return True
+            self.stop_event.wait(0.1)
+        return False
 
     def _loop(self) -> None:
         hold = self._ms("hold_ms", 3000)
@@ -1049,15 +1090,18 @@ class AppChurnWorker:
         cold = bool(self.cfg.get("cold_start", False))
         try:
             while not self.stop_event.is_set():
+                if not self._wait_resumed():
+                    break
                 for t in self.targets:
-                    if self.stop_event.is_set():
+                    if self.stop_event.is_set() or self.pause_event.is_set():
                         break
                     self.current = self._label(t)
                     try:
                         self._launch(t)
                     except Exception as e:
                         self.on_event("WARN", "app_churn", f"launch {self.current} failed: {e}")
-                    self.stop_event.wait(hold / 1000.0)
+                    if not self._sleep(hold / 1000.0):
+                        break
                     if cold and t.get("package"):
                         try:
                             self._run(["shell", "am", "force-stop", str(t.get("package"))])
@@ -1065,9 +1109,11 @@ class AppChurnWorker:
                             pass
                 if self.stop_event.is_set():
                     break
+                if self.pause_event.is_set():
+                    continue
                 self.cycles += 1
                 self._reset_cycle(self.targets)
-                self.stop_event.wait(gap / 1000.0)
+                self._sleep(gap / 1000.0)
         finally:
             self.current = ""
             self.active = False
@@ -1145,6 +1191,7 @@ class LiveState(DemoState):
         self.agent = f"heckler-agent · adb via {label}"
         self.run_id = "—"
         self.mode = ""
+        self.phase_kind = ""
         self.running = False
         self.paused = False
         self.finished = False
@@ -1296,6 +1343,7 @@ class LiveState(DemoState):
         self.budget_s = self._inum(st.get("budgetSec"))
         self.elapsed = self._fnum(st.get("elapsedMs")) / 1000.0
         phase = st.get("phase") or {}
+        self.phase_kind = str(phase.get("kind") or "")
         title = phase.get("title") or "idle"
         self.next_label = phase.get("next") or ""
         hold = self._fnum(phase.get("holdSec"))
@@ -2056,7 +2104,7 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     key("t", "key repeat test")
     if demo.is_live:
         key("b", "prepare player (plugin: play + bg off)", "accent")
-        key("c", "toggle app churn (adb launches)", "accent" if getattr(demo, "churn_info", "").startswith("ON") else "default")
+        key("c", "arm/disarm app churn for next run", "accent" if getattr(demo, "churn_info", "").startswith(("ON", "ARMED")) else "default")
     key("n", "add note (command)")
     key(":", "command line")
     out.append([])
@@ -2116,7 +2164,7 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     if demo.is_live and getattr(demo, "churn_info", ""):
         ch = demo.churn_info
         out.append([Seg("  churn: ", "dim"),
-                    Seg(ch[:max(12, inner_w - 9)], "good" if ch.startswith("ON") else "dim")])
+                    Seg(ch[:max(12, inner_w - 9)], "good" if ch.startswith(("ON", "ARMED")) else "dim")])
     if demo.is_live:
         if demo.connection_error:
             out.append([Seg("  link: ", "dim"), Seg("ERROR " + demo.connection_error[:max(10, inner_w - 12)], "bad")])
@@ -2426,7 +2474,7 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
         left.append([Seg("  finished: " + (demo.finish_reason or "stopped"), "dim")])
     if demo.is_live:
         key(left, "b", "prepare player (play+bg off)", "accent")
-        key(left, "c", "toggle app churn", "accent" if getattr(demo, "churn_info", "").startswith("ON") else "default")
+        key(left, "c", "arm/disarm app churn", "accent" if getattr(demo, "churn_info", "").startswith(("ON", "ARMED")) else "default")
     else:
         key(left, "p", "pause / resume demo" + (" [paused]" if demo.paused else ""))
     key(left, "f", "freeze view" + (" [frozen]" if frozen else ""))
@@ -2484,7 +2532,7 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
     right.append([Seg("  capture: ", "dim"), Seg("listening" if demo.capture_ok else "tap-only", "default")])
     if demo.is_live and getattr(demo, "churn_info", ""):
         ch = demo.churn_info
-        right.append([Seg("  churn: ", "dim"), Seg(ch[:max(12, colw2 - 9)], "good" if ch.startswith("ON") else "dim")])
+        right.append([Seg("  churn: ", "dim"), Seg(ch[:max(12, colw2 - 9)], "good" if ch.startswith(("ON", "ARMED")) else "dim")])
     if demo.is_live:
         if demo.connection_error:
             right.append([Seg("  link: ", "dim"), Seg("ERROR " + demo.connection_error[:max(10, colw2 - 12)], "bad")])
@@ -2995,13 +3043,24 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
                 app.demo.add_log(lvl, src, txt)
                 app.set_msg(f"{src}: {txt}")
             if app.live and app.churn_worker is not None:
+                w = app.churn_worker
                 run_now = bool(app.demo.running)
-                if run_now and not prev_run_active:
-                    if app.churn_config.get("enabled") and not app.churn_worker.active:
-                        app.churn_worker.start()
-                elif not run_now and prev_run_active:
-                    if app.churn_worker.active:
-                        app.churn_worker.stop()
+                kind = str(getattr(app.demo, "phase_kind", "") or "")
+                stress_phase = run_now and app.churn_armed and kind in CHURN_ACTIVE_PHASES
+                if not run_now:
+                    if w.active:
+                        w.stop()
+                elif not app.churn_armed:
+                    if w.active and not w.pause_event.is_set():
+                        w.pause()
+                elif stress_phase:
+                    if not w.active:
+                        w.start()
+                    elif w.pause_event.is_set():
+                        w.resume()
+                else:
+                    if w.active and not w.pause_event.is_set():
+                        w.pause()
                 prev_run_active = run_now
                 app.demo.churn_info = app.churn_status_text()
             if not app.frozen and not app.demo.is_live:
@@ -3089,6 +3148,7 @@ class AppState:
         self.auto_args: list[str] = []
         self.auto_profile: dict = {}
         self.churn_config: dict = {}
+        self.churn_armed: bool = False
         self.churn_worker: AppChurnWorker | None = None
         self._churn_lock = threading.Lock()
         self._churn_events: list[tuple[str, str, str]] = []
@@ -3143,6 +3203,7 @@ class AppState:
                 self._churn_events.append((level, source, text))
 
         self.churn_worker = AppChurnWorker(backend, targets, self.churn_config, on_event)
+        self.churn_armed = bool(self.churn_config.get("enabled", False))
 
     def pop_churn_events(self) -> list[tuple[str, str, str]]:
         with self._churn_lock:
@@ -3155,18 +3216,25 @@ class AppState:
         if w is None:
             return "off (not configured)"
         if w.active:
+            if w.pause_event.is_set():
+                return f"ARMED · paused (non-stress phase) · preset={w.preset} · {len(w.targets)} targets"
             cur = w.current or "-"
             return f"ON · preset={w.preset} · {len(w.targets)} targets · {w.launches} launches · last={cur}"
-        return f"off · preset={w.preset} · {len(w.targets)} targets"
+        if self.churn_armed:
+            return f"ARMED (launches during stress phases only) · preset={w.preset} · {len(w.targets)} targets"
+        return f"disarmed · preset={w.preset} · {len(w.targets)} targets"
 
     def toggle_churn(self) -> str:
         if not self.live or self.churn_worker is None:
             return "app churn is only available in live mode"
+        self.churn_armed = not self.churn_armed
+        if self.churn_armed:
+            if self.demo.running:
+                return "app churn ARMED — launches during stress phases of this run"
+            return "app churn ARMED — launches only while a test run is active (starts with next run)"
         if self.churn_worker.active:
             self.churn_worker.stop()
-            return "app churn stopping"
-        ok = self.churn_worker.start()
-        return "app churn started" if ok else "app churn could not start (no valid targets)"
+        return "app churn disarmed"
 
     def _probe_metrics(self):
         if not self.live:
