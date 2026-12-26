@@ -193,24 +193,25 @@ the panel; no cutouts are logged while it is open.
 
 Wide layout at 220x70 (>= 190x60):
 
-- header 3 rows: identity / run+phase / **mini-dashboard** (Nerd Font icons,
-  updated every snapshot):
-  - phone connected, audio app (plugin) alive, agent app running
-  - audio player in play mode, track remaining ≥ auto-test requirement
-    (`rem Xs/Ys`, same math as preflight; checked continuously)
-  - mode C (app churn): off / ON / ARMED, or warning when screen off, locked
-    or no targets; also active during a test started with app churn (`A`/`C`)
-  - option O (objective gap capture): off / not ready / ready (pink)
-  - Wi-Fi on/off and mobile data on/off (yellow when active)
-  - safety status
-- STATUS event stream 220x7 full width (white border)
-- two side-by-side telemetry boxes 110x35 each:
-  - **AGENT**: a full-width capture banner at the top (pink ON / dark-pink
-    OFF / red GAP ACTIVE), CPU, memory, SoC zone, app audio, storage I/O
-    curves, then **OBJECTIVE GAPS** (count + last gaps), thresholds and
-    combinations
-  - **PLUGIN**: source/seq/age, state/labels, preflight line, metric curves in
-    the same thin-lined table, other metrics and plugin events
+- header 3 rows: identity / run+phase / compact global status (agent link,
+  plugin summary, capture ON/OFF, safety)
+- STATUS event stream 220x7 full width
+- middle row: **three side-by-side containers** (AGENT ~82 | PLUGIN ~83 |
+  DASHBOARD ~55 at 220 cols; curve columns are about half the old width):
+  - **AGENT**: capture banner at the top (pink ON / dark-pink OFF / red
+    GAP ACTIVE), CPU, memory, SoC zone, app audio, storage I/O curves, then
+    **OBJECTIVE GAPS** (count + last gaps), thresholds and combinations
+  - **PLUGIN**: source/seq/age, state/title, two-line preflight (playing/bg +
+    rem/xfade/repeat/queue), narrower metric curves, other metrics and events
+  - **DASHBOARD** (vertical, Nerd Font icons, updated every snapshot):
+    - LINK & RADIOS: phone connected, Wi-Fi ON/OFF, mobile data ON/OFF
+    - APPS: audio app running/stale, agent app running
+    - PLAYBACK: player playing, track remaining vs auto-test requirement
+      (`Xs / Ys`, same math as preflight; checked continuously)
+    - OPTIONS: mode C (churn) off / ON / ARMED or warning for screen off,
+      locked, no targets — active during monitor `c` and churn tests; option O
+      (objective gap capture) off / not ready / ready/on
+    - SAFETY: ok / limit hit
 - bottom 220x25: left **EVENTS** (full height) for cutouts and audio stops;
   right **CONTROL** (two sub-columns) for keys, command, up-next, history,
   status (capture state, reproducible/in-progress readout)
