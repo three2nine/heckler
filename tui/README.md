@@ -49,7 +49,11 @@ Configuration lives in `~/.config/heckler/config.json` (override path with
   "host": "stefan@10.0.1.9",
   "serial": "",
   "adb_path": "",
-  "plugin_package": "dev.stefan.nocturne"
+  "plugin_package": "dev.stefan.nocturne",
+  "app_churn": {
+    "enabled": false, "preset": "core", "targets": [],
+    "hold_ms": 3000, "gap_ms": 1000, "cold_start": false, "reset": "home"
+  }
 }
 ```
 
@@ -106,6 +110,22 @@ heckler-tui (pi5) --ssh--> stefan@10.0.1.9 --adb--> Samsung phone --> heckler-ag
   playback and turns off scanWhilePlaying, scanOthers, scanWhenIdle and song
   detection (persisted in the app's settings); `play` and `background_off` are
   available separately via `:plugin …`
+- **app churn** (`c` / `:churn`): host-side adb orchestrator that launches
+  configured apps, holds, resets to HOME/force-stop and repeats; each
+  launch/HOME is sent to the agent as a timeline marker (recorded in
+  `state.markers` and the report). Config section `app_churn`:
+  `enabled` (auto-start when a run starts, auto-stop when it ends),
+  `preset`: `core` (13 heavy non-audio-focus apps: ChatGPT, WhatsApp, Opera,
+  Proton Mail, Google Photos/Maps/Earth, Chrome, Amazon Shopping, Dropbox,
+  FairScan, Telegram, Signal), `observed` (the four user-observed non-camera
+  apps), `camera` (Camera via `android.media.action.STILL_IMAGE_CAMERA` —
+  separate ultimate test), or `custom` via `targets`
+  (`[{"label": "...", "package": "..."} | {"intent": "..."}]`),
+  `hold_ms`, `gap_ms`, `cold_start`, `reset` = `home|force_stop|none`.
+- **lifecycle**: on start the TUI checks whether heckler-agent is running on
+  the phone (`pidof`) and launches it (`am start …/.MainActivity`) if not;
+  a proper quit (`q`) returns the phone to HOME if app churn was active, stops
+  any running test gracefully, then force-stops heckler-agent on the phone.
 - live mode never shows invented values; the Probe row and PROBE view (`p`)
   show the latest heckler-plugin packets received through the agent
   (source, seq, age, metrics curves, labels, events, preflight status)

@@ -27,6 +27,7 @@ data class RunArtifacts(
     val events: List<EventRecord>,
     val gaps: List<GapRecord>,
     val audioStops: List<AudioStopRecord>,
+    val markers: List<MarkerRecord>,
     val samples: List<TelemetrySample>,
     val violations: List<ViolationRecord>,
     val safetyOk: Boolean,

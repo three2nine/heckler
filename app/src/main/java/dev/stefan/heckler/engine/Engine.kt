@@ -150,6 +150,7 @@ object Engine {
     private var gapSeq = 0
     private val audioStops = ArrayList<AudioStopRecord>()
     private var audioStopSeq = 0
+    private val markers = ArrayList<MarkerRecord>()
     private val violations = ArrayList<ViolationRecord>()
     private val trimEvents = ArrayList<Pair<Long, Int>>()
     private var safetyOk = true
@@ -347,6 +348,7 @@ object Engine {
         events.clear(); eventSeq = 0
         gaps.clear(); gapSeq = 0
         audioStops.clear(); audioStopSeq = 0
+        markers.clear()
         violations.clear(); trimEvents.clear()
         allSamples.clear(); ring.clear()
         sampleSeq = 0
@@ -684,6 +686,7 @@ object Engine {
             }
         }
         val audioStopsSnap = audioStops.toList()
+        val markersSnap = markers.toList()
         val first = samplesSnap.firstOrNull()
         val last = samplesSnap.lastOrNull()
         val thresholds = c?.thresholds() ?: emptyList()
@@ -711,6 +714,7 @@ object Engine {
             events = eventsSnap,
             gaps = gapsSnap,
             audioStops = audioStopsSnap,
+            markers = markersSnap,
             samples = samplesSnap,
             violations = violations.toList(),
             safetyOk = safetyOk,
@@ -889,6 +893,22 @@ object Engine {
             writeStateFile(now)
             publishUi(now)
             return "accepted audio_continue #${rec.id} durationMs=${rec.durationMs}"
+        }
+    }
+
+    /** External timeline marker (e.g. host-side app launch / HOME / camera churn during a run). */
+    fun registerMarker(type: String, detail: String): String {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            if (!running || stopping) return "ignored (not running or stopping)"
+            val tMs = (now - runStartMono).coerceAtLeast(0L)
+            val t = type.trim().take(32).ifEmpty { "marker" }
+            val d = detail.trim().take(180)
+            markers.add(MarkerRecord(tMs, SystemClock.elapsedRealtimeNanos(), System.currentTimeMillis(), t, d))
+            Log.i(TAG, "marker [$t] t=${tMs}ms $d")
+            writeStateFile(now)
+            publishUi(now)
+            return "accepted marker $t at t=${tMs}ms"
         }
     }
 
@@ -1203,6 +1223,7 @@ object Engine {
         o.put("audioStopActive", openStop != null)
         o.put("audioStopElapsedMs", openStop?.let { (tMs - it.tStartMs).coerceAtLeast(0L) } ?: 0L)
         o.put("audioStops", JSONArray().also { arr -> audioStops.forEach { arr.put(it.toJson()) } })
+        o.put("markers", JSONArray().also { arr -> markers.forEach { arr.put(it.toJson()) } })
         o.put("safety", JSONObject().put("ok", safetyOk).put("status", safetyText).put("violations", JSONArray(violations.map { JSONObject().put("tMs", it.tMs).put("reason", it.reason) })))
         o.put("capture", JSONObject().put("state", captureStateText).put("listening", captureListening).put("gapActive", gapActive).put("dbfs", currentDbfs?.let { round1(it) } ?: JSONObject.NULL))
         o.put("thresholds", thresholdsJson(c))

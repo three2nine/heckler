@@ -226,6 +226,7 @@ object ReportWriter {
         o.put("events", JSONArray(a.events.map { it.toJson() }))
         o.put("objectiveGaps", JSONArray(a.gaps.map { gapToJson(it) }))
         o.put("audioStops", JSONArray(a.audioStops.map { it.toJson() }))
+        o.put("markers", JSONArray(a.markers.map { it.toJson() }))
 
         val conclusion = JSONObject()
         if (a.conclusion != null) {
@@ -383,6 +384,16 @@ object ReportWriter {
             sb.append("${dur} ms · ${if (recovered) "recovered (audio continued)" else "still silent at run end"} · ${s.optString("phaseText")}\n")
         }
         if (stops.length() > 25) sb.append("- … ${stops.length() - 25} more in report.json\n")
+        sb.append("\n")
+
+        val marks = r.optJSONArray("markers") ?: JSONArray()
+        sb.append("markers (${marks.length()})\n")
+        if (marks.length() == 0) sb.append("- none\n")
+        for (i in 0 until minOf(marks.length(), 40)) {
+            val mk = marks.optJSONObject(i) ?: continue
+            sb.append("- ${formatElapsed((mk.optLong("tMs") / 1000).toInt())} [${mk.optString("type")}] ${mk.optString("detail")}\n")
+        }
+        if (marks.length() > 40) sb.append("- … ${marks.length() - 40} more in report.json\n")
         sb.append("\n")
 
         sb.append("safety watchdogs\n")
@@ -578,6 +589,13 @@ object ReportWriter {
             w.bullet("#${s.id} at ${formatElapsed((s.tStartMs / 1000).toInt())} — $state — ${s.phaseText}")
         }
         if (a.audioStops.size > 20) w.bodySmall("… ${a.audioStops.size - 20} more in report.json")
+        w.gap(8f)
+        w.heading("markers (${a.markers.size})")
+        if (a.markers.isEmpty()) w.bullet("none")
+        for (m in a.markers.take(40)) {
+            w.bullet("${formatElapsed((m.tMs / 1000).toInt())} [${m.type}] ${m.detail}")
+        }
+        if (a.markers.size > 40) w.bodySmall("… ${a.markers.size - 40} more in report.json")
         w.gap(8f)
         w.heading("safety")
         val viol = safety.optJSONArray("violations") ?: JSONArray()

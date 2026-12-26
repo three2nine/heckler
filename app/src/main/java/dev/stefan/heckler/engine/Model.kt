@@ -256,6 +256,21 @@ data class AudioStopRecord(
     }
 }
 
+data class MarkerRecord(
+    val tMs: Long,
+    val monoNanos: Long,
+    val wallMs: Long,
+    val type: String,
+    val detail: String
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("tMs", tMs)
+        .put("monoNanos", monoNanos)
+        .put("wallMs", wallMs)
+        .put("type", type)
+        .put("detail", detail)
+}
+
 data class GapRecord(
     val id: Int,
     val tStartMs: Long,

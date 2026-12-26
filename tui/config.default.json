@@ -17,5 +17,14 @@
     "confirm": 2,
     "sham": true,
     "seed": 0
+  },
+  "app_churn": {
+    "enabled": false,
+    "preset": "core",
+    "targets": [],
+    "hold_ms": 3000,
+    "gap_ms": 1000,
+    "cold_start": false,
+    "reset": "home"
   }
 }

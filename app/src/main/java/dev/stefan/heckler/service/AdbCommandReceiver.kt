@@ -71,13 +71,17 @@ class AdbCommandReceiver : BroadcastReceiver() {
                 "tap" -> if (Engine.registerTap(source)) "accepted" else "ignored (not running, stopping, or inside the 350 ms double-tap debounce)"
                 "audio_stop" -> Engine.registerAudioStop(source)
                 "audio_continue" -> Engine.registerAudioContinue(source)
+                "marker" -> Engine.registerMarker(
+                    intent.getStringExtra("type") ?: "marker",
+                    intent.getStringExtra("detail") ?: ""
+                )
                 "undo" -> Engine.undoLastTapWithReason()
                 "delete_last", "undo_event", "delete_event" -> Engine.deleteLastEvent()
                 "capture_stop" -> {
                     Control.disableCapture(ctx)
                     "capture stopped"
                 }
-                else -> "unknown cmd '$cmd'. supported: ping, state, snapshot, report, events, thresholds, telemetry, start_manual, start_auto, stop, tap, undo, delete_last, audio_stop, audio_continue, capture_stop"
+                else -> "unknown cmd '$cmd'. supported: ping, state, snapshot, report, events, thresholds, telemetry, start_manual, start_auto, stop, tap, undo, delete_last, audio_stop, audio_continue, marker, capture_stop"
             }
         } catch (t: Throwable) {
             "error: ${t.javaClass.simpleName}: ${t.message}"

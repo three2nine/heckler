@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "1.5.2"
+TUI_VERSION = "1.6.0"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -272,6 +272,7 @@ class DemoState:
         self.next_label = ""
         self.safety_label = f"{I_OK} safety OK"
         self.safety_ok = True
+        self.churn_info = ""
         self.capture_label = "listening"
         self.capture_ok = True
         self.device = "Galaxy A05s (sim) · Android 14 · 8c · 3.6 GB"
@@ -683,11 +684,15 @@ class SshAdbBackend:
             raise AgentError(lines[-1] if lines else f"ssh exit {p.returncode}")
         return p.stdout
 
+    def shell(self, cmd_args: list[str], timeout: float = 8.0) -> str:
+        """Run a device shell command with per-argument quoting preserved through adb shell."""
+        return self._run_adb(["shell", " ".join(shlex.quote(a) for a in cmd_args)], timeout=timeout)
+
     def broadcast(self, cmd: str, extras: dict[str, str] | None = None, timeout: float = 6.0) -> str:
-        args = ["shell", "am", "broadcast", "-a", self.CMD_ACTION, "-p", self.package, "--es", "cmd", cmd]
+        args = ["am", "broadcast", "-a", self.CMD_ACTION, "-p", self.package, "--es", "cmd", cmd]
         for k, v in (extras or {}).items():
             args += ["--es", k, str(v)]
-        out = self._run_adb(args, timeout=timeout)
+        out = self.shell(args, timeout=timeout)
         m = re.search(r'data="(.*)"', out, re.DOTALL)
         if not m:
             raise AgentError("no broadcast result: " + out.strip().replace("\n", " ")[:100])
@@ -701,20 +706,55 @@ class SshAdbBackend:
             raise AgentError(f"bad snapshot json: {e}")
 
     def start_activity(self, cmd: str, extra_args: list[str] | None = None) -> str:
-        args = ["shell", "am", "start", "-n", f"{self.package}/.AdbStartActivity", "--es", "cmd", cmd]
+        args = ["am", "start", "-n", f"{self.package}/.AdbStartActivity", "--es", "cmd", cmd]
         if extra_args:
             args += extra_args
-        return self._run_adb(args, timeout=8.0).strip()
+        return self.shell(args, timeout=8.0).strip()
 
     def plugin_control(self, cmd: str, plugin_package: str = "dev.stefan.nocturne") -> str:
         """Ask a heckler-plugin inside an app to prepare for a test (play / background off)."""
-        args = ["shell", "am", "broadcast", "-a", "dev.stefan.heckler.PLUGIN_CONTROL",
+        args = ["am", "broadcast", "-a", "dev.stefan.heckler.PLUGIN_CONTROL",
                 "-p", plugin_package, "--es", "cmd", cmd]
-        out = self._run_adb(args, timeout=6.0)
+        out = self.shell(args, timeout=6.0)
         m = re.search(r'data="(.*)"', out, re.DOTALL)
         if m:
             return m.group(1)
         return out.strip().replace("\n", " ")[:140] or "ok"
+
+    def agent_pid(self) -> str:
+        """Return heckler-agent's pid on the phone, or '' when not running/unreachable."""
+        try:
+            out = self.shell(["pidof", self.package], timeout=4.0)
+            return out.strip().splitlines()[-1].strip() if out.strip() else ""
+        except Exception:
+            return ""
+
+    def start_agent(self) -> None:
+        self.shell(["am", "start", "-n", f"{self.package}/.MainActivity"], timeout=8.0)
+
+    def force_stop_agent(self) -> None:
+        self.shell(["am", "force-stop", self.package], timeout=6.0)
+
+    def shutdown_agent(self, was_running: bool = False) -> None:
+        """Graceful stop (if a run is active) followed by force-stopping heckler-agent on the phone."""
+        if was_running:
+            try:
+                self.broadcast("stop", timeout=4.0)
+            except Exception:
+                pass
+            deadline = time.time() + 3.5
+            while time.time() < deadline:
+                try:
+                    snap = self.snapshot()
+                    if not (snap.get("state") or {}).get("running"):
+                        break
+                except Exception:
+                    break
+                time.sleep(0.3)
+        try:
+            self.force_stop_agent()
+        except Exception:
+            pass
 
 
 def find_local_adb(configured: str = "") -> str:
@@ -773,6 +813,44 @@ DEFAULT_AUTO = {
     "seed": 0,
 }
 
+APP_CHURN_PRESETS = {
+    # user-observed / common heavy apps, excluding apps that take audio focus or the mic on launch
+    "core": [
+        {"label": "ChatGPT", "package": "com.openai.chatgpt"},
+        {"label": "WhatsApp", "package": "com.whatsapp"},
+        {"label": "Opera", "package": "com.opera.browser"},
+        {"label": "Proton Mail", "package": "ch.protonmail.android"},
+        {"label": "Google Photos", "package": "com.google.android.apps.photos"},
+        {"label": "Google Maps", "package": "com.google.android.apps.maps"},
+        {"label": "Google Earth", "package": "com.google.earth"},
+        {"label": "Chrome", "package": "com.android.chrome"},
+        {"label": "Amazon Shopping", "package": "com.amazon.mShop.android.shopping"},
+        {"label": "Dropbox", "package": "com.dropbox.android"},
+        {"label": "FairScan", "package": "org.fairscan.app"},
+        {"label": "Telegram", "package": "org.telegram.messenger"},
+        {"label": "Signal", "package": "org.thoughtcrime.securesms"},
+    ],
+    "observed": [
+        {"label": "ChatGPT", "package": "com.openai.chatgpt"},
+        {"label": "WhatsApp", "package": "com.whatsapp"},
+        {"label": "Opera", "package": "com.opera.browser"},
+        {"label": "Proton Mail", "package": "ch.protonmail.android"},
+    ],
+    "camera": [
+        {"label": "Camera", "intent": "android.media.action.STILL_IMAGE_CAMERA"},
+    ],
+}
+
+DEFAULT_CHURN = {
+    "enabled": False,        # auto-start app churn when a run starts (toggle manually with c)
+    "preset": "core",        # core | observed | camera | custom (targets below)
+    "targets": [],           # optional explicit list: [{"label": "...", "package": "..."} or {"label": "...", "intent": "..."}]
+    "hold_ms": 3000,         # time each launched app stays in front before the next action
+    "gap_ms": 1000,          # pause after HOME/force-stop reset per cycle
+    "cold_start": False,     # force-stop each package before launching (true cold starts)
+    "reset": "home",         # home | force_stop | none
+}
+
 DEFAULT_CONFIG = {
     "transport": "auto",          # auto | local | ssh
     "host": DEFAULT_HOST,         # ssh host for transport=ssh
@@ -780,6 +858,7 @@ DEFAULT_CONFIG = {
     "adb_path": "",               # optional explicit adb binary for transport=local
     "plugin_package": "dev.stefan.nocturne",  # app package that hosts heckler-plugin (control broadcasts)
     "auto": dict(DEFAULT_AUTO),   # auto session profile used by the TUI start_auto key
+    "app_churn": dict(DEFAULT_CHURN),  # host-side app launch churn (via adb on the phone)
 }
 
 
@@ -790,6 +869,7 @@ def config_path() -> str:
 def load_config(path: str | None = None) -> dict:
     cfg = dict(DEFAULT_CONFIG)
     cfg["auto"] = dict(DEFAULT_AUTO)
+    cfg["app_churn"] = dict(DEFAULT_CHURN)
     p = path or config_path()
     try:
         with open(os.path.expanduser(p), "r", encoding="utf-8") as f:
@@ -803,6 +883,11 @@ def load_config(path: str | None = None) -> dict:
                 for k, v in auto.items():
                     if k in DEFAULT_AUTO and v is not None:
                         cfg["auto"][k] = v
+            churn = data.get("app_churn")
+            if isinstance(churn, dict):
+                for k, v in churn.items():
+                    if k in DEFAULT_CHURN and v is not None:
+                        cfg["app_churn"][k] = v
     except FileNotFoundError:
         pass
     except Exception:
@@ -847,6 +932,153 @@ def make_backend(transport: str, host: str, serial: str, adb_path: str) -> SshAd
     if t == "local":
         return LocalAdbBackend(serial=serial or None, adb_path=adb_path or "")
     return SshAdbBackend(host=host, serial=serial or None)
+
+
+def resolve_churn_targets(churn: dict) -> list[dict]:
+    targets = churn.get("targets")
+    if isinstance(targets, list) and targets:
+        out = []
+        for t in targets:
+            if isinstance(t, dict) and (t.get("package") or t.get("intent")):
+                out.append(dict(t))
+        return out
+    preset = str(churn.get("preset") or "core").lower()
+    return [dict(t) for t in APP_CHURN_PRESETS.get(preset, APP_CHURN_PRESETS["core"])]
+
+
+class AppChurnWorker:
+    """Host-side app launch churn: launches configured apps through adb, resets to HOME / force-stops.
+
+    Runs on its own thread; each launch/HOME/reset is sent to heckler-agent as a timeline marker
+    (when a run is active) so cutouts/gaps/plugin events can be aligned with app switches.
+    """
+
+    def __init__(self, backend, targets: list[dict], cfg: dict, on_event) -> None:
+        self.backend = backend
+        self.targets = targets
+        self.cfg = cfg
+        self.on_event = on_event
+        self.stop_event = threading.Event()
+        self.thread: threading.Thread | None = None
+        self.active = False
+        self.current = ""
+        self.launches = 0
+        self.cycles = 0
+        self.preset = str(cfg.get("preset") or "custom")
+
+    def _ms(self, key: str, default: int) -> int:
+        try:
+            return max(0, min(60000, int(cfg_num(self.cfg.get(key, default)))))
+        except Exception:
+            return default
+
+    def _marker(self, typ: str, detail: str) -> None:
+        try:
+            self.backend.broadcast("marker", {"type": typ, "detail": detail})
+        except Exception:
+            pass
+
+    def _run(self, args: list[str], timeout: float = 8.0) -> str:
+        if args and args[0] == "shell":
+            return self.backend.shell(args[1:], timeout=timeout)
+        return self.backend._run_adb(args, timeout=timeout)
+
+    def _label(self, t: dict) -> str:
+        return str(t.get("label") or t.get("package") or t.get("intent") or "app")
+
+    def _launch(self, t: dict) -> None:
+        pkg = t.get("package")
+        intent = t.get("intent")
+        label = self._label(t)
+        cold = bool(self.cfg.get("cold_start", False))
+        if cold and pkg:
+            try:
+                self._run(["shell", "am", "force-stop", str(pkg)])
+            except Exception:
+                pass
+        if intent:
+            self._run(["shell", "am", "start", "-a", str(intent)])
+            detail = f"{label} ({intent})"
+        else:
+            self._run(["shell", "monkey", "-p", str(pkg), "-c", "android.intent.category.LAUNCHER", "1"])
+            detail = f"{label} ({pkg})"
+        self.launches += 1
+        self._marker("app_launch", detail)
+        self.on_event("INFO", "app_churn", f"launched {label}")
+
+    def _reset_cycle(self, targets: list[dict]) -> None:
+        reset = str(self.cfg.get("reset", "home")).lower()
+        if reset == "home":
+            try:
+                self._run(["shell", "input", "keyevent", "KEYCODE_HOME"])
+            except Exception as e:
+                self.on_event("WARN", "app_churn", f"HOME failed: {e}")
+            self._marker("home", "app_churn cycle reset")
+        elif reset == "force_stop":
+            for t in targets:
+                pkg = t.get("package")
+                if pkg:
+                    try:
+                        self._run(["shell", "am", "force-stop", str(pkg)])
+                    except Exception:
+                        pass
+            self._marker("reset", "app_churn cycle force_stop")
+
+    def start(self) -> bool:
+        if self.thread is not None and self.thread.is_alive():
+            return False
+        if not self.targets:
+            self.on_event("WARN", "app_churn", "no valid targets configured")
+            return False
+        self.stop_event.clear()
+        self.active = True
+        self.thread = threading.Thread(target=self._loop, name="heckler-tui-churn", daemon=True)
+        self.thread.start()
+        self.on_event("INFO", "app_churn", f"started · preset={self.preset} · targets={len(self.targets)} · hold={self._ms('hold_ms', 3000)}ms cold={bool(self.cfg.get('cold_start', False))}")
+        return True
+
+    def stop(self) -> None:
+        if not self.active and (self.thread is None or not self.thread.is_alive()):
+            return
+        self.stop_event.set()
+        self.on_event("INFO", "app_churn", "stop requested")
+
+    def _loop(self) -> None:
+        hold = self._ms("hold_ms", 3000)
+        gap = self._ms("gap_ms", 1000)
+        cold = bool(self.cfg.get("cold_start", False))
+        try:
+            while not self.stop_event.is_set():
+                for t in self.targets:
+                    if self.stop_event.is_set():
+                        break
+                    self.current = self._label(t)
+                    try:
+                        self._launch(t)
+                    except Exception as e:
+                        self.on_event("WARN", "app_churn", f"launch {self.current} failed: {e}")
+                    self.stop_event.wait(hold / 1000.0)
+                    if cold and t.get("package"):
+                        try:
+                            self._run(["shell", "am", "force-stop", str(t.get("package"))])
+                        except Exception:
+                            pass
+                if self.stop_event.is_set():
+                    break
+                self.cycles += 1
+                self._reset_cycle(self.targets)
+                self.stop_event.wait(gap / 1000.0)
+        finally:
+            self.current = ""
+            self.active = False
+            self.on_event("INFO", "app_churn", "stopped")
+
+
+def cfg_num(v, default: float = 0.0) -> float:
+    try:
+        return float(v)
+    except Exception:
+        return default
 
 
 class LivePoller:
@@ -1824,6 +2056,7 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     key("t", "key repeat test")
     if demo.is_live:
         key("b", "prepare player (plugin: play + bg off)", "accent")
+        key("c", "toggle app churn (adb launches)", "accent" if getattr(demo, "churn_info", "").startswith("ON") else "default")
     key("n", "add note (command)")
     key(":", "command line")
     out.append([])
@@ -1880,6 +2113,10 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     out.append([Seg("  state: ", "dim"), Seg(state, "good" if demo.running else "warn")])
     out.append([Seg("  button: ", "dim"), Seg("overlay" if demo.is_live else "overlay (sim)", "default")])
     out.append([Seg("  capture: ", "dim"), Seg("listening", "good")])
+    if demo.is_live and getattr(demo, "churn_info", ""):
+        ch = demo.churn_info
+        out.append([Seg("  churn: ", "dim"),
+                    Seg(ch[:max(12, inner_w - 9)], "good" if ch.startswith("ON") else "dim")])
     if demo.is_live:
         if demo.connection_error:
             out.append([Seg("  link: ", "dim"), Seg("ERROR " + demo.connection_error[:max(10, inner_w - 12)], "bad")])
@@ -2189,6 +2426,7 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
         left.append([Seg("  finished: " + (demo.finish_reason or "stopped"), "dim")])
     if demo.is_live:
         key(left, "b", "prepare player (play+bg off)", "accent")
+        key(left, "c", "toggle app churn", "accent" if getattr(demo, "churn_info", "").startswith("ON") else "default")
     else:
         key(left, "p", "pause / resume demo" + (" [paused]" if demo.paused else ""))
     key(left, "f", "freeze view" + (" [frozen]" if frozen else ""))
@@ -2244,6 +2482,9 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
     right.append([Seg("  state: ", "dim"), Seg(state, "good" if demo.running else "warn")])
     right.append([Seg("  button: ", "dim"), Seg("overlay" if demo.is_live else "overlay (sim)", "default")])
     right.append([Seg("  capture: ", "dim"), Seg("listening" if demo.capture_ok else "tap-only", "default")])
+    if demo.is_live and getattr(demo, "churn_info", ""):
+        ch = demo.churn_info
+        right.append([Seg("  churn: ", "dim"), Seg(ch[:max(12, colw2 - 9)], "good" if ch.startswith("ON") else "dim")])
     if demo.is_live:
         if demo.connection_error:
             right.append([Seg("  link: ", "dim"), Seg("ERROR " + demo.connection_error[:max(10, colw2 - 12)], "bad")])
@@ -2688,7 +2929,7 @@ def draw_key_test(stdscr: curses.window, attrs: CursesAttr, app: AppState,
 
 def run_curses(demo: DemoState, start_key_test: bool = False,
                backend: SshAdbBackend | None = None, auto_args: list[str] | None = None,
-               auto_profile: dict | None = None) -> None:
+               auto_profile: dict | None = None, churn_config: dict | None = None) -> None:
     def _main(stdscr: curses.window) -> None:
         curses.curs_set(0)
         stdscr.keypad(True)
@@ -2702,18 +2943,33 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
 
         poller: LivePoller | None = None
         applied_version = 0
+        prev_run_active = False
         if backend is not None:
+            startup_msgs: list[tuple[str, str, str]] = []
+            pid = backend.agent_pid()
+            if not pid:
+                try:
+                    backend.start_agent()
+                    startup_msgs.append(("INFO", "host", "heckler-agent was not running — launched it on the phone"))
+                    time.sleep(0.6)
+                except Exception as e:
+                    startup_msgs.append(("WARN", "host", f"could not start heckler-agent: {e}"))
+            else:
+                startup_msgs.append(("INFO", "host", f"heckler-agent already running on phone (pid {pid})"))
             state = LiveState(backend.label)
             try:
                 state.update_snapshot(backend.snapshot())
             except Exception as e:
                 state.connection_error = str(e)
                 state.add_log("WARN", "host", f"connection failed: {e}")
+            for lvl, src, txt in startup_msgs:
+                state.add_log(lvl, src, txt)
             poller = LivePoller(backend)
             poller.start()
             app = AppState(state, backend=backend)
             app.auto_args = auto_args or []
             app.auto_profile = auto_profile or {}
+            app.configure_churn(backend, churn_config or {})
         else:
             app = AppState(demo)
         if start_key_test:
@@ -2735,6 +2991,19 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
                         app.demo.update_snapshot(snap)
                     elif err:
                         app.demo.connection_error = err
+            for lvl, src, txt in app.pop_churn_events():
+                app.demo.add_log(lvl, src, txt)
+                app.set_msg(f"{src}: {txt}")
+            if app.live and app.churn_worker is not None:
+                run_now = bool(app.demo.running)
+                if run_now and not prev_run_active:
+                    if app.churn_config.get("enabled") and not app.churn_worker.active:
+                        app.churn_worker.start()
+                elif not run_now and prev_run_active:
+                    if app.churn_worker.active:
+                        app.churn_worker.stop()
+                prev_run_active = run_now
+                app.demo.churn_info = app.churn_status_text()
             if not app.frozen and not app.demo.is_live:
                 app.demo.advance(dt)
 
@@ -2786,8 +3055,26 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
                 continue
             if app.handle_key(ch, now):
                 break
+        # proper quit (q / quit): stop app churn, return phone to HOME if needed, stop run + agent
         if poller is not None:
             poller.stop()
+        if backend is not None:
+            churn_was_active = app.churn_worker is not None and app.churn_worker.active
+            if app.churn_worker is not None and app.churn_worker.active:
+                app.churn_worker.stop()
+                try:
+                    app.churn_worker.thread.join(timeout=2.0)
+                except Exception:
+                    pass
+            if churn_was_active:
+                try:
+                    backend.shell(["input", "keyevent", "KEYCODE_HOME"], timeout=4.0)
+                except Exception:
+                    pass
+            try:
+                backend.shutdown_agent(was_running=bool(app.demo.running))
+            except Exception:
+                pass
 
     curses.wrapper(_main)
 
@@ -2801,6 +3088,10 @@ class AppState:
         self._cmd_results: list[tuple[str, str]] = []
         self.auto_args: list[str] = []
         self.auto_profile: dict = {}
+        self.churn_config: dict = {}
+        self.churn_worker: AppChurnWorker | None = None
+        self._churn_lock = threading.Lock()
+        self._churn_events: list[tuple[str, str, str]] = []
         self.probe_view = False
         self.focus = "status"
         self.log_follow = True
@@ -2837,6 +3128,45 @@ class AppState:
     def _push_result(self, label: str, result: str) -> None:
         with self._result_lock:
             self._cmd_results.append((label, result))
+
+    # --- app churn orchestration (host-side adb) --------------------------------------------
+    def configure_churn(self, backend, churn_cfg: dict) -> None:
+        self.churn_config = dict(DEFAULT_CHURN)
+        if isinstance(churn_cfg, dict):
+            for k, v in churn_cfg.items():
+                if k in DEFAULT_CHURN and v is not None:
+                    self.churn_config[k] = v
+        targets = resolve_churn_targets(self.churn_config)
+
+        def on_event(level: str, source: str, text: str) -> None:
+            with self._churn_lock:
+                self._churn_events.append((level, source, text))
+
+        self.churn_worker = AppChurnWorker(backend, targets, self.churn_config, on_event)
+
+    def pop_churn_events(self) -> list[tuple[str, str, str]]:
+        with self._churn_lock:
+            out = self._churn_events
+            self._churn_events = []
+            return out
+
+    def churn_status_text(self) -> str:
+        w = self.churn_worker
+        if w is None:
+            return "off (not configured)"
+        if w.active:
+            cur = w.current or "-"
+            return f"ON · preset={w.preset} · {len(w.targets)} targets · {w.launches} launches · last={cur}"
+        return f"off · preset={w.preset} · {len(w.targets)} targets"
+
+    def toggle_churn(self) -> str:
+        if not self.live or self.churn_worker is None:
+            return "app churn is only available in live mode"
+        if self.churn_worker.active:
+            self.churn_worker.stop()
+            return "app churn stopping"
+        ok = self.churn_worker.start()
+        return "app churn started" if ok else "app churn could not start (no valid targets)"
 
     def _probe_metrics(self):
         if not self.live:
@@ -3099,6 +3429,11 @@ class AppState:
                     self.set_msg(f"plugin prepare (play + background off) → {r}")
             else:
                 self.set_msg("plugin prepare is only available in live mode")
+        elif ch == ord("c"):
+            if self.live:
+                self.set_msg(self.toggle_churn())
+            else:
+                self.set_msg("app churn is only available in live mode")
         elif ch == ord("p"):
             if self.live:
                 self.probe_view = not self.probe_view
@@ -3150,7 +3485,7 @@ class AppState:
                 if self.quit_armed_at and now - self.quit_armed_at < 2.0:
                     return True
                 self.quit_armed_at = now
-                self.set_msg("agent keeps running — press q again to detach TUI")
+                self.set_msg("press q again to quit TUI — stops the run and heckler-agent on the phone")
             else:
                 return True
         elif ch == curses.KEY_BTAB:
@@ -3315,6 +3650,9 @@ class AppState:
                     pcmd = a if a in ("prepare", "play", "background_off") else "prepare"
                 self.set_msg(f"plugin {pcmd} → {self._plugin_cmd(pcmd)}")
                 return
+            if cmd in ("churn", "app_churn"):
+                self.set_msg(self.toggle_churn())
+                return
             if cmd in ("pause", "resume", "restart"):
                 self.set_msg(f"{cmd} is demo-only")
                 return
@@ -3429,7 +3767,8 @@ def main(argv: list[str] | None = None) -> int:
             backend = make_backend(transport, host, serial, adb_path)
             backend.plugin_package = str(cfg.get("plugin_package") or "dev.stefan.nocturne")
             run_curses(DemoState(), start_key_test=args.key_test, backend=backend,
-                       auto_args=auto_args, auto_profile=cfg.get("auto") or {})
+                       auto_args=auto_args, auto_profile=cfg.get("auto") or {},
+                       churn_config=cfg.get("app_churn") or {})
         else:
             run_curses(DemoState(), start_key_test=args.key_test)
     except KeyboardInterrupt:
