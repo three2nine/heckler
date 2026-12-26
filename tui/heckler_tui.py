@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.2.4"
+TUI_VERSION = "2.2.5"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -2908,18 +2908,19 @@ def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     ]
     out.extend(chart_table(rows, inner_w, label_style="agent"))
     out.append([])
-    # objective audio gap capture banner below the aligned curve table
+    # objective audio gap capture line below the aligned curve table
     if demo.capture_ok:
-        btxt = f" {I_VOL} OBJECTIVE GAP CAPTURE: ON — listening"
         if demo.gap_active:
-            btxt += " · GAP ACTIVE"
-            bstyle = "banner_gap"
+            out.append([
+                Seg(f" {I_VOL} OBJECTIVE GAP CAPTURE: ON — listening", "capture"),
+                Seg(" · GAP ACTIVE", "bad"),
+            ])
         else:
-            bstyle = "banner_on"
+            # active capture is plain text, no highlighted bar
+            out.append([Seg(f" {I_VOL} OBJECTIVE GAP CAPTURE: ON — listening", "capture")])
     else:
         btxt = f" {I_WARN} OBJECTIVE GAP CAPTURE: OFF — tap-only (o / auto on test)"
-        bstyle = "banner_off"
-    out.append([Seg(btxt[:inner_w].ljust(inner_w), bstyle)])
+        out.append([Seg(btxt[:inner_w].ljust(inner_w), "banner_off")])
     out.append([])
     # objective gaps live in the AGENT window
     gap_note = f"  {len(demo.gaps)} detected" if len(demo.gaps) <= 2 else f"  {len(demo.gaps)} detected · last 2 shown"
