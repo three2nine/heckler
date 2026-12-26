@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "1.6.1"
+TUI_VERSION = "1.7.0"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -846,7 +846,7 @@ APP_CHURN_PRESETS = {
 CHURN_ACTIVE_PHASES = {"screen", "stair", "soak", "combo", "manual"}
 
 DEFAULT_CHURN = {
-    "enabled": False,        # auto-start app churn when a run starts (toggle manually with c)
+    "enabled": False,        # start with app churn active in monitor mode (same as pressing c)
     "preset": "core",        # core | observed | camera | custom (targets below)
     "targets": [],           # optional explicit list: [{"label": "...", "package": "..."} or {"label": "...", "intent": "..."}]
     "hold_ms": 3000,         # time each launched app stays in front before the next action
@@ -2090,7 +2090,8 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
         key("s", "stop run" + (" — press s again!" if stop_armed else " (2 taps)"),
             "warn" if stop_armed else "default")
     elif demo.is_live:
-        key("a", "start auto session", "accent")
+        key("a", "start auto test (no app churn)", "accent")
+        key("A", "start auto test (with app churn)", "accent")
         key("m", "start manual session", "accent")
         out.append([Seg("  run finished: " + (demo.finish_reason or "stopped"), "dim")])
     else:
@@ -2104,7 +2105,7 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     key("t", "key repeat test")
     if demo.is_live:
         key("b", "prepare player (plugin: play + bg off)", "accent")
-        key("c", "arm/disarm app churn for next run", "accent" if getattr(demo, "churn_info", "").startswith(("ON", "ARMED")) else "default")
+        key("c", "toggle app churn (monitor / run)", "accent" if getattr(demo, "churn_info", "").startswith(("ON", "ARMED")) else "default")
     key("n", "add note (command)")
     key(":", "command line")
     out.append([])
@@ -2409,7 +2410,7 @@ def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     out.append([])
     if demo.is_live and not demo.running and not demo.thresholds:
         out.append([Seg(" MONITOR MODE", "title"),
-                    Seg("  no active stress run — device telemetry only · press a (auto) or m (manual) to start a test", "dim")])
+                    Seg("  no active stress run — device telemetry only · a auto · A auto+churn · m manual", "dim")])
         return out
     # thresholds
     out.append([Seg(f" {I_SLIDER} THRESHOLDS", "title"), Seg("  levels 30-100% · confirm 2 · cells = hits/trials", "dim")])
@@ -2466,7 +2467,8 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
         key(left, "s", "stop run" + (" — press s again!" if stop_armed else " (2 taps)"),
             "warn" if stop_armed else "default")
     elif demo.is_live:
-        key(left, "a", "start auto session", "accent")
+        key(left, "a", "start auto test (no app churn)", "accent")
+        key(left, "A", "start auto test (with app churn)", "accent")
         key(left, "m", "start manual session", "accent")
         left.append([Seg("  " + ("finished: " + (demo.finish_reason or "stopped") if demo.finished else "idle — no active run"), "dim")])
     else:
@@ -2474,7 +2476,7 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
         left.append([Seg("  finished: " + (demo.finish_reason or "stopped"), "dim")])
     if demo.is_live:
         key(left, "b", "prepare player (play+bg off)", "accent")
-        key(left, "c", "arm/disarm app churn", "accent" if getattr(demo, "churn_info", "").startswith(("ON", "ARMED")) else "default")
+        key(left, "c", "toggle app churn (monitor / run)", "accent" if getattr(demo, "churn_info", "").startswith(("ON", "ARMED")) else "default")
     else:
         key(left, "p", "pause / resume demo" + (" [paused]" if demo.paused else ""))
     key(left, "f", "freeze view" + (" [frozen]" if frozen else ""))
@@ -3043,26 +3045,9 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
                 app.demo.add_log(lvl, src, txt)
                 app.set_msg(f"{src}: {txt}")
             if app.live and app.churn_worker is not None:
-                w = app.churn_worker
                 run_now = bool(app.demo.running)
-                kind = str(getattr(app.demo, "phase_kind", "") or "")
-                stress_phase = run_now and app.churn_armed and kind in CHURN_ACTIVE_PHASES
-                if not run_now:
-                    if w.active:
-                        w.stop()
-                elif not app.churn_armed:
-                    if w.active and not w.pause_event.is_set():
-                        w.pause()
-                elif stress_phase:
-                    if not w.active:
-                        w.start()
-                    elif w.pause_event.is_set():
-                        w.resume()
-                else:
-                    if w.active and not w.pause_event.is_set():
-                        w.pause()
+                app.sync_churn(run_now, str(getattr(app.demo, "phase_kind", "") or ""), prev_run_active)
                 prev_run_active = run_now
-                app.demo.churn_info = app.churn_status_text()
             if not app.frozen and not app.demo.is_live:
                 app.demo.advance(dt)
 
@@ -3148,7 +3133,8 @@ class AppState:
         self.auto_args: list[str] = []
         self.auto_profile: dict = {}
         self.churn_config: dict = {}
-        self.churn_armed: bool = False
+        self.churn_monitor: bool = False          # c toggle: churn active in monitor mode
+        self.run_churn_override: bool | None = None  # a=False (no churn), A=True (with churn), m=None (use c state)
         self.churn_worker: AppChurnWorker | None = None
         self._churn_lock = threading.Lock()
         self._churn_events: list[tuple[str, str, str]] = []
@@ -3203,7 +3189,7 @@ class AppState:
                 self._churn_events.append((level, source, text))
 
         self.churn_worker = AppChurnWorker(backend, targets, self.churn_config, on_event)
-        self.churn_armed = bool(self.churn_config.get("enabled", False))
+        self.churn_monitor = bool(self.churn_config.get("enabled", False))
 
     def pop_churn_events(self) -> list[tuple[str, str, str]]:
         with self._churn_lock:
@@ -3211,30 +3197,94 @@ class AppState:
             self._churn_events = []
             return out
 
+    def churn_effective(self) -> bool:
+        if self.demo.running and self.run_churn_override is not None:
+            return bool(self.run_churn_override)
+        return bool(self.churn_monitor)
+
     def churn_status_text(self) -> str:
         w = self.churn_worker
         if w is None:
             return "off (not configured)"
+        base = f"preset={w.preset} · {len(w.targets)} targets"
         if w.active:
             if w.pause_event.is_set():
-                return f"ARMED · paused (non-stress phase) · preset={w.preset} · {len(w.targets)} targets"
+                return f"ON · paused (non-stress phase) · {base}"
             cur = w.current or "-"
-            return f"ON · preset={w.preset} · {len(w.targets)} targets · {w.launches} launches · last={cur}"
-        if self.churn_armed:
-            return f"ARMED (launches during stress phases only) · preset={w.preset} · {len(w.targets)} targets"
-        return f"disarmed · preset={w.preset} · {len(w.targets)} targets"
+            return f"ON · {base} · {w.launches} launches · last={cur}"
+        if self.demo.running:
+            if not self.churn_effective():
+                return f"off for this run · {base}"
+            return f"ARMED (next stress phase) · {base}"
+        if self.churn_monitor and self.run_churn_override is not False:
+            return f"ON (starting) · {base}"
+        if self.run_churn_override is False:
+            return f"off for next run · {base}"
+        return f"off · {base}"
 
     def toggle_churn(self) -> str:
         if not self.live or self.churn_worker is None:
             return "app churn is only available in live mode"
-        self.churn_armed = not self.churn_armed
-        if self.churn_armed:
+        self.churn_monitor = not self.churn_monitor
+        if self.demo.running:
+            self.run_churn_override = self.churn_monitor
+        else:
+            self.run_churn_override = None
+        if self.churn_monitor:
             if self.demo.running:
-                return "app churn ARMED — launches during stress phases of this run"
-            return "app churn ARMED — launches only while a test run is active (starts with next run)"
-        if self.churn_worker.active:
+                return "app churn ON for this run (during stress phases)"
+            return "app churn ON — launching apps now (monitor mode)"
+        return "app churn OFF"
+
+    def _set_run_churn(self, with_churn: bool) -> None:
+        """Set churn mode for the run about to start (a=False, A=True)."""
+        self.run_churn_override = bool(with_churn)
+        if not with_churn and self.churn_worker is not None and self.churn_worker.active:
             self.churn_worker.stop()
-        return "app churn disarmed"
+            try:
+                if self.churn_worker.thread is not None:
+                    self.churn_worker.thread.join(timeout=2.0)
+            except Exception:
+                pass
+
+    def sync_churn(self, run_now: bool, kind: str, prev_run_active: bool) -> None:
+        """Drive the churn worker from monitor mode / run phase state.
+
+        - monitor mode: c on -> launches apps continuously; c off -> stopped
+        - run active: a/A override decides; churn runs only during stress phases,
+          pauses (HOME) in baseline/sham/recovery/ramp-down
+        - when the run ends the a/A override is dropped, restoring the monitor c state
+        """
+        if not self.live or self.churn_worker is None:
+            return
+        w = self.churn_worker
+        if not run_now and prev_run_active:
+            self.run_churn_override = None
+        if not run_now:
+            # a pressed (override False) while the run start is still in flight: keep monitor churn off
+            want_monitor = self.churn_monitor and self.run_churn_override is not False
+            if want_monitor:
+                if not w.active:
+                    w.start()
+                elif w.pause_event.is_set():
+                    w.resume()
+            elif w.active:
+                w.stop()
+        else:
+            effective = self.churn_effective()
+            stress_phase = effective and kind in CHURN_ACTIVE_PHASES
+            if not effective:
+                if w.active:
+                    w.stop()
+            elif stress_phase:
+                if not w.active:
+                    w.start()
+                elif w.pause_event.is_set():
+                    w.resume()
+            else:
+                if w.active and not w.pause_event.is_set():
+                    w.pause()
+        self.demo.churn_info = self.churn_status_text()
 
     def _probe_metrics(self):
         if not self.live:
@@ -3466,8 +3516,28 @@ class AppState:
                         else:
                             self.set_msg(f"start blocked: {err} — fix or use :start_auto force")
                     else:
+                        self._set_run_churn(False)
                         r = self._agent_start("start_auto")
-                        self.set_msg(f"preflight OK · start_auto → {r}")
+                        self.set_msg(f"preflight OK · start_auto (no app churn) → {r}")
+            else:
+                self.set_msg("start_auto is only available in live mode")
+        elif ch == ord("A"):
+            if self.live:
+                if self.demo.running:
+                    self.set_msg("a run is already active")
+                else:
+                    err = self._preflight_error(self._estimate_auto_seconds())
+                    if err:
+                        self.demo.add_log("WARN", "host", f"start_auto blocked by preflight: {err}")
+                        if ("not playing" in err or "background" in err) and "no heckler-plugin" not in err:
+                            self._plugin_cmd("prepare")
+                            self.set_msg(f"start blocked: {err} — sent plugin prepare; retry A in ~2 s")
+                        else:
+                            self.set_msg(f"start blocked: {err} — fix or use :start_auto_churn force")
+                    else:
+                        self._set_run_churn(True)
+                        r = self._agent_start("start_auto")
+                        self.set_msg(f"preflight OK · start_auto (with app churn) → {r}")
             else:
                 self.set_msg("start_auto is only available in live mode")
         elif ch == ord("m"):
@@ -3484,6 +3554,7 @@ class AppState:
                         else:
                             self.set_msg(f"start blocked: {err} — fix or use :start_manual force")
                     else:
+                        self.run_churn_override = None
                         r = self._agent_start("start_manual")
                         self.set_msg(f"preflight OK · start_manual → {r}")
             else:
@@ -3689,14 +3760,18 @@ class AppState:
                 r = self._agent_cmd(wire, extras)
                 self.set_msg(f"{wire} → {r}")
                 return
-            if cmd in ("start", "start_auto", "auto"):
-                if arg.strip().lower() != "force":
+            if cmd in ("start", "start_auto", "auto", "start_auto_churn", "auto_churn", "start_auto_with_churn"):
+                toks = [t.lower() for t in arg.split()]
+                force = "force" in toks
+                with_churn = cmd in ("start_auto_churn", "auto_churn", "start_auto_with_churn") or "churn" in toks or "with_churn" in toks
+                if not force:
                     err = self._preflight_error(self._estimate_auto_seconds())
                     if err:
                         demo.add_log("WARN", "host", f"start_auto blocked by preflight: {err}")
-                        self.set_msg(f"start blocked: {err} — use 'start_auto force' to override")
+                        self.set_msg(f"start blocked: {err} — use 'start_auto force' or 'start_auto_churn force' to override")
                         return
-                self.set_msg(f"start_auto → {self._agent_start('start_auto')} (profile)")
+                self._set_run_churn(with_churn)
+                self.set_msg(f"start_auto{' (with app churn)' if with_churn else ' (no app churn)'} → {self._agent_start('start_auto')} (profile)")
                 return
             if cmd in ("start_manual", "manual"):
                 if arg.strip().lower() != "force":
@@ -3705,6 +3780,7 @@ class AppState:
                         demo.add_log("WARN", "host", f"start_manual blocked by preflight: {err}")
                         self.set_msg(f"start blocked: {err} — use 'start_manual force' to override")
                         return
+                self.run_churn_override = None
                 self.set_msg(f"start_manual → {self._agent_start('start_manual')}")
                 return
             if cmd in ("preflight", "check"):
