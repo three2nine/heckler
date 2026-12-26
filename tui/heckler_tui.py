@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.4.1"
+TUI_VERSION = "2.4.2"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -1851,8 +1851,8 @@ def build_clock_lines(now: datetime | None = None) -> list[list[Seg]]:
             big[r] += glyph[r]
     out: list[list[Seg]] = []
     for r in range(3):
-        if r == 2:
-            # hundredths on the bottom row, normal size, bright
+        if r == 1:
+            # hundredths on the middle row, normal size, bright
             line = [Seg(big[r], "clock"), Seg(" ", "default"), Seg(frac, "clock_frac")]
         else:
             line = [Seg(big[r], "clock"), Seg(" " * 4, "default")]
@@ -2816,7 +2816,7 @@ def build_dashboard_lines(demo: DemoState, inner_w: int, include_now_playing: bo
     elif locked:
         item(I_APPS, "churn C", "! screen locked", "warn", "bad")
     else:
-        item(I_APPS, "churn C", "ON ok" if worker_active else "ARMED ok", "events", "good")
+        item(I_APPS, "churn C", "ON ok" if worker_active else "ARMED ok", "default", "good")
     cap_ok = bool(getattr(demo, "capture_ok", False))
     cap_opt = bool(getattr(demo, "capture_option", cap_ok))
     if cap_opt and cap_ok:
