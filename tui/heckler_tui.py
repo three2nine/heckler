@@ -708,6 +708,7 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
         out.append([Seg("  run finished: " + (demo.finish_reason or "stopped"), "dim")])
     key("p", "pause / resume demo" + (" [paused]" if demo.paused else ""))
     key("f", "freeze view" + (" [frozen]" if frozen else ""))
+    key("t", "key repeat test")
     key("n", "add note (command)")
     key(":", "command line")
     out.append([])
@@ -939,6 +940,7 @@ HELP_SECTIONS = [
         ("r", "restart the demo after it has finished"),
         ("p", "pause / resume the demo simulation"),
         ("f", "freeze / unfreeze the live view"),
+        ("t", "open the key repeat test panel (hold/release space)"),
         ("n", "open the command line prefilled with 'note '"),
     ]),
     ("VIEW", [
@@ -997,7 +999,92 @@ def draw_help(stdscr: curses.window, attrs: CursesAttr, height: int, width: int)
     win.noutrefresh()
 
 
-def run_curses(demo: DemoState) -> None:
+def draw_key_test(stdscr: curses.window, attrs: CursesAttr, app: AppState,
+                  height: int, width: int) -> None:
+    import statistics
+    times = app.key_test_times
+    intervals = [(times[i] - times[i - 1]) * 1000.0 for i in range(1, len(times))]
+    gap_ms = AUTO_REPEAT_GAP_S * 1000.0
+    accepted = 1 + sum(1 for iv in intervals if iv >= gap_ms) if times else 0
+    suppressed = max(0, len(times) - accepted) if times else 0
+
+    lines: list[tuple[str, str]] = []
+    lines.append(("hold [space] for about 3 seconds, then release; wait ~0.5 s and", "default"))
+    lines.append(("press [space] once more.  r = reset data,  Esc = close panel.", "default"))
+    lines.append(("", "default"))
+    lines.append((f"raw space events       {len(times)}", "default"))
+    if intervals:
+        last_iv = intervals[-1]
+        med = statistics.median(intervals)
+        fast = [iv for iv in intervals if iv < 150.0]
+        fast_med = statistics.median(fast) if fast else None
+        lines.append((f"last interval          {last_iv:.0f} ms", "warn" if last_iv < gap_ms else "good"))
+        lines.append((f"min / median / max     {min(intervals):.0f} / {med:.0f} / {max(intervals):.0f} ms", "default"))
+        lines.append((f"would be accepted      {accepted}", "good"))
+        lines.append((f"suppressed as repeat   {suppressed}", "warn" if suppressed else "dim"))
+        lines.append((f"filter threshold       {gap_ms:.0f} ms  (AUTO_REPEAT_GAP_S)", "dim"))
+        if fast_med is not None:
+            if fast_med < gap_ms:
+                verdict = f"held-key cadence ~{fast_med:.0f} ms < {gap_ms:.0f} ms  →  repeats ARE suppressed"
+                vstyle = "good"
+            else:
+                verdict = f"held-key cadence ~{fast_med:.0f} ms >= {gap_ms:.0f} ms  →  repeats may LEAK, raise threshold"
+                vstyle = "bad"
+            lines.append((verdict, vstyle))
+        else:
+            lines.append(("no tight repeat stream seen yet — hold space longer", "dim"))
+        lines.append(("", "default"))
+        tail = intervals[-14:]
+        lines.append((f"last {len(tail)} intervals (ms):", "dim"))
+        segs: list[Seg] = []
+        for iv in tail:
+            style = "warn" if iv < gap_ms else "good"
+            segs.append(Seg(f"{iv:.0f} ", style))
+            segs.append(Seg("rep " if iv < gap_ms else "ok  ", "dim" if iv < gap_ms else "good"))
+        lines.append(("", "default"))
+    else:
+        lines.append(("last interval          —", "dim"))
+        lines.append(("min / median / max     —", "dim"))
+        lines.append((f"filter threshold       {gap_ms:.0f} ms  (AUTO_REPEAT_GAP_S)", "dim"))
+        lines.append(("", "default"))
+        lines.append(("waiting for space presses ...", "dim"))
+        tail = []
+        segs = []
+
+    box_w = min(width - 4, 84)
+    box_h = min(height - 4, len(lines) + 6)
+    y = max(0, (height - box_h) // 2)
+    x = max(0, (width - box_w) // 2)
+    try:
+        win = curses.newwin(box_h, box_w, y, x)
+    except curses.error:
+        return
+    win.erase()
+    try:
+        win.attron(attrs.for_style("title"))
+        win.box()
+        win.attroff(attrs.for_style("title"))
+        win.addstr(0, 2, " KEY REPEAT TEST — no cutouts are logged while this panel is open ", attrs.for_style("title"))
+        row = 2
+        for text, style in lines:
+            if row >= box_h - 2:
+                break
+            win.addstr(row, 2, text[:box_w - 4], attrs.for_style(style))
+            row += 1
+        if segs and row < box_h - 2:
+            cx = 2
+            for s in segs:
+                if cx + len(s.text) > box_w - 2:
+                    break
+                win.addstr(row, cx, s.text, attrs.for_style(s.style))
+                cx += len(s.text)
+        win.addstr(box_h - 2, 2, " Esc closes the test panel; demo simulation continues underneath ", attrs.for_style("dim"))
+    except curses.error:
+        pass
+    win.noutrefresh()
+
+
+def run_curses(demo: DemoState, start_key_test: bool = False) -> None:
     def _main(stdscr: curses.window) -> None:
         curses.curs_set(0)
         stdscr.keypad(True)
@@ -1006,6 +1093,8 @@ def run_curses(demo: DemoState) -> None:
         attrs.init()
 
         app = AppState(demo)
+        if start_key_test:
+            app.key_test_active = True
         last = time.monotonic()
         last_draw = 0.0
 
@@ -1045,6 +1134,8 @@ def run_curses(demo: DemoState) -> None:
                 stdscr.noutrefresh()
                 if app.show_help:
                     draw_help(stdscr, attrs, height, width)
+                elif app.key_test_active:
+                    draw_key_test(stdscr, attrs, app, height, width)
                 curses.doupdate()
             else:
                 stdscr.erase()
@@ -1082,6 +1173,8 @@ class AppState:
         self.quit_armed_at = 0.0
         self.last_space_at = 0.0
         self.suppressed_repeats = 0
+        self.key_test_active = False
+        self.key_test_times: list[float] = []
         self.history: list[str] = []
         self._hist_pos = 0
         self.view_w = 200
@@ -1092,7 +1185,21 @@ class AppState:
 
     # -- key handling -------------------------------------------------------
 
+    def _handle_key_test_key(self, ch: int, now: float) -> None:
+        if ch == ord(" "):
+            self.key_test_times.append(now)
+            if len(self.key_test_times) > 2000:
+                del self.key_test_times[:-2000]
+        elif ch == ord("r"):
+            self.key_test_times.clear()
+        elif ch == 27:  # Esc
+            self.key_test_active = False
+            self.set_msg("key repeat test closed")
+
     def handle_key(self, ch: int, now: float) -> bool:
+        if self.key_test_active:
+            self._handle_key_test_key(ch, now)
+            return False
         if self.show_help:
             self.show_help = False
             return False
@@ -1151,6 +1258,9 @@ class AppState:
             self.focus = "analysis" if self.focus == "status" else "status"
         elif ch == ord("?"):
             self.show_help = True
+        elif ch == ord("t"):
+            self.key_test_active = True
+            self.key_test_times = []
         elif ch == ord("r"):
             if not self.demo.running:
                 self.demo = DemoState()
@@ -1318,6 +1428,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="heckler-tui draft (demo data, no device connection yet)")
     parser.add_argument("--demo", action="store_true", help="run the interactive demo (default)")
     parser.add_argument("--snapshot", action="store_true", help="print a static plain-text preview and exit")
+    parser.add_argument("--key-test", action="store_true", help="open the key repeat test panel immediately")
     parser.add_argument("--width", type=int, default=200, help="snapshot width in columns (default 200)")
     parser.add_argument("--height", type=int, default=70, help="snapshot height in rows (default 70)")
     args = parser.parse_args(argv)
@@ -1327,7 +1438,7 @@ def main(argv: list[str] | None = None) -> int:
         print_snapshot(demo, args.width, args.height)
         return 0
     try:
-        run_curses(demo)
+        run_curses(demo, start_key_test=args.key_test)
     except KeyboardInterrupt:
         pass
     return 0

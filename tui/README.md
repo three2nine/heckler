@@ -22,6 +22,21 @@ python3 tui/heckler_tui.py --snapshot --width 200 --height 70
 
 No third-party packages: Python 3.13 standard library + `curses`.
 
+### Key repeat test
+
+To check the auto-repeat filter on your actual terminal, press `t` in the demo
+or start directly with:
+
+```bash
+python3 tui/heckler_tui.py --key-test
+```
+
+Hold `space` for ~3 s, release, wait ~0.5 s and press `space` once more. The
+panel shows raw events, min/median/max intervals, how many would be accepted
+or suppressed at the current 70 ms threshold, and a live interval list
+(`rep` = below threshold, `ok` = accepted). `r` resets the data, `Esc` closes
+the panel; no cutouts are logged while it is open.
+
 ## Layout
 
 ```
