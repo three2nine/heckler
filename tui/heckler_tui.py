@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "1.2.2"
+TUI_VERSION = "1.3.0"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -700,8 +700,10 @@ class SshAdbBackend:
         except Exception as e:
             raise AgentError(f"bad snapshot json: {e}")
 
-    def start_activity(self, cmd: str) -> str:
+    def start_activity(self, cmd: str, extra_args: list[str] | None = None) -> str:
         args = ["shell", "am", "start", "-n", f"{self.package}/.AdbStartActivity", "--es", "cmd", cmd]
+        if extra_args:
+            args += extra_args
         return self._run_adb(args, timeout=8.0).strip()
 
 
@@ -746,11 +748,27 @@ class LocalAdbBackend(SshAdbBackend):
         return p.stdout
 
 
+DEFAULT_AUTO = {
+    "enabled": True,
+    "modules": "cpu,memory,storage",
+    "budget_min": 15,
+    "baseline": 20,
+    "ramp": 5,
+    "dwell": 20,
+    "stair_hold": 20,
+    "soak": 60,
+    "screening": 50,
+    "confirm": 2,
+    "sham": True,
+    "seed": 0,
+}
+
 DEFAULT_CONFIG = {
     "transport": "auto",          # auto | local | ssh
     "host": DEFAULT_HOST,         # ssh host for transport=ssh
     "serial": "",                 # optional adb -s serial
     "adb_path": "",               # optional explicit adb binary for transport=local
+    "auto": dict(DEFAULT_AUTO),   # auto session profile used by the TUI start_auto key
 }
 
 
@@ -760,19 +778,55 @@ def config_path() -> str:
 
 def load_config(path: str | None = None) -> dict:
     cfg = dict(DEFAULT_CONFIG)
+    cfg["auto"] = dict(DEFAULT_AUTO)
     p = path or config_path()
     try:
         with open(os.path.expanduser(p), "r", encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
-            for k in DEFAULT_CONFIG:
+            for k in ("transport", "host", "serial", "adb_path"):
                 if k in data and data[k] is not None:
                     cfg[k] = data[k]
+            auto = data.get("auto")
+            if isinstance(auto, dict):
+                for k, v in auto.items():
+                    if k in DEFAULT_AUTO and v is not None:
+                        cfg["auto"][k] = v
     except FileNotFoundError:
         pass
     except Exception:
         pass
     return cfg
+
+
+def build_auto_args(auto: dict) -> list[str]:
+    """Translate the TUI auto config into AdbStarter extras for AdbStartActivity."""
+    a = dict(DEFAULT_AUTO)
+    a.update(auto or {})
+    if not a.get("enabled", True):
+        return []
+    args: list[str] = []
+    mods = str(a.get("modules") or "").strip()
+    if mods:
+        args += ["--es", "modules", mods]
+    for key in ("budget_min", "baseline", "dwell", "stair_hold", "soak", "screening", "confirm"):
+        if key in a and a[key] is not None:
+            try:
+                args += ["--ei", key, str(int(round(float(a[key]))))]
+            except Exception:
+                pass
+    try:
+        args += ["--ef", "ramp", str(float(a.get("ramp", 2)))]
+    except Exception:
+        pass
+    try:
+        sd = int(a.get("seed", 0) or 0)
+        if sd != 0:
+            args += ["--el", "seed", str(sd)]
+    except Exception:
+        pass
+    args += ["--ez", "sham", "true" if a.get("sham", True) else "false"]
+    return args
 
 
 def make_backend(transport: str, host: str, serial: str, adb_path: str) -> SshAdbBackend:
@@ -1952,7 +2006,7 @@ def draw_key_test(stdscr: curses.window, attrs: CursesAttr, app: AppState,
 
 
 def run_curses(demo: DemoState, start_key_test: bool = False,
-               backend: SshAdbBackend | None = None) -> None:
+               backend: SshAdbBackend | None = None, auto_args: list[str] | None = None) -> None:
     def _main(stdscr: curses.window) -> None:
         curses.curs_set(0)
         stdscr.keypad(True)
@@ -1976,6 +2030,7 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
             poller = LivePoller(backend)
             poller.start()
             app = AppState(state, backend=backend)
+            app.auto_args = auto_args or []
         else:
             app = AppState(demo)
         if start_key_test:
@@ -2061,6 +2116,7 @@ class AppState:
         self.live = backend is not None and demo.is_live
         self._result_lock = threading.Lock()
         self._cmd_results: list[tuple[str, str]] = []
+        self.auto_args: list[str] = []
         self.focus = "status"
         self.log_follow = True
         self.log_scroll = 0
@@ -2118,11 +2174,12 @@ class AppState:
         if not self.live or self.backend is None:
             return "not connected"
         backend = self.backend
+        extra = getattr(self, "auto_args", []) if cmd == "start_auto" else None
 
         def work() -> None:
             try:
-                backend.start_activity(cmd)
-                res = "requested"
+                backend.start_activity(cmd, extra_args=extra)
+                res = "requested" + (" (auto profile)" if cmd == "start_auto" and extra else "")
             except Exception as e:
                 res = f"error: {e}"
                 self.demo.connection_error = str(e)
@@ -2519,11 +2576,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     adb_path = args.adb_path if args.adb_path is not None else str(cfg.get("adb_path") or "")
 
+    auto_args = build_auto_args(cfg.get("auto") or {})
+
     live_mode = args.live or not (args.demo or args.key_test)
     try:
         if live_mode:
             backend = make_backend(transport, host, serial, adb_path)
-            run_curses(DemoState(), start_key_test=args.key_test, backend=backend)
+            run_curses(DemoState(), start_key_test=args.key_test, backend=backend, auto_args=auto_args)
         else:
             run_curses(DemoState(), start_key_test=args.key_test)
     except KeyboardInterrupt:

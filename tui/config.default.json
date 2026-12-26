@@ -2,5 +2,19 @@
   "transport": "auto",
   "host": "stefan@10.0.1.9",
   "serial": "",
-  "adb_path": ""
+  "adb_path": "",
+  "auto": {
+    "enabled": true,
+    "modules": "cpu,memory,storage",
+    "budget_min": 15,
+    "baseline": 20,
+    "ramp": 5,
+    "dwell": 20,
+    "stair_hold": 20,
+    "soak": 60,
+    "screening": 50,
+    "confirm": 2,
+    "sham": true,
+    "seed": 0
+  }
 }

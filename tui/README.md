@@ -59,6 +59,25 @@ otherwise `PATH`, `~/Library/Android/sdk/platform-tools/adb`,
 `/usr/local/bin/adb` are tried. CLI flags `--transport`, `--host`,
 `--serial`, `--adb-path` override the config file.
 
+`auto` is the profile sent by the TUI live key `a` (and `:start_auto`):
+
+```json
+"auto": {
+  "enabled": true,
+  "modules": "cpu,memory,storage",
+  "budget_min": 15, "baseline": 20, "ramp": 5, "dwell": 20,
+  "stair_hold": 20, "soak": 60, "screening": 50, "confirm": 2,
+  "sham": true, "seed": 0
+}
+```
+
+These are the full-quality timings. To shorten an auto session without
+lowering per-stressor evidence quality, reduce `modules` (e.g.
+`"cpu,memory"` or `"cpu"`): every tested stressor still gets the full
+screening + 20 s staircase holds + 60 s soak. Cutting the timings/soak
+instead trades away heat build-up and reproducibility and can cause false
+`not_reproduced` results.
+
 ### Live path (local on iMac, or pi5 -> ssh -> iMac -> adb -> phone)
 
 ```
