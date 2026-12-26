@@ -59,7 +59,8 @@ data class UiState(
     val lockedUntilMono: Long = 0L,
     val updatedWall: Long = 0L,
     val activeStressorIds: List<String> = emptyList(),
-    val clipboardInfo: String = ""
+    val clipboardInfo: String = "",
+    val appInForeground: Boolean = false
 )
 
 /**
@@ -125,6 +126,7 @@ object Engine {
     private var pendingStopReason = ""
     private var lockedUntilMono = 0L
     private var overlayActive = false
+    @Volatile private var appInForeground = false
     private var lastAttributionText = ""
     private var lastDurationAutoMs = 0L
 
@@ -960,7 +962,8 @@ object Engine {
             lockedUntilMono = lockedUntilMono,
             updatedWall = System.currentTimeMillis(),
             activeStressorIds = intensities.filter { it.value > 0.5f }.keys.toList(),
-            clipboardInfo = if (clipboardAtWall > 0) "copied $clipboardKind to clipboard (${clipboardChars} chars)" else ""
+            clipboardInfo = if (clipboardAtWall > 0) "copied $clipboardKind to clipboard (${clipboardChars} chars)" else "",
+            appInForeground = appInForeground
         )
     }
 
@@ -1157,6 +1160,16 @@ object Engine {
             } else if (finished) {
                 writeStateFile(SystemClock.elapsedRealtime())
             }
+        }
+    }
+
+    /** Told by MainActivity: while heckler's own UI is in front the in-app floating button is used instead of the system overlay. */
+    fun setAppForeground(foreground: Boolean) {
+        if (appInForeground == foreground) return
+        appInForeground = foreground
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            if (running) publishUi(now) else if (!::appCtx.isInitialized) return
         }
     }
 

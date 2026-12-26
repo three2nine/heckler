@@ -42,7 +42,7 @@ object Control {
             ContextCompat.startForegroundService(ctx, Intent(ctx, HecklerService::class.java).setAction(HecklerService.ACTION_SYNC))
         } catch (t: Throwable) {
             Log.e(TAG, "could not start foreground service", t)
-            return "error: foreground service not allowed from background (${t.javaClass.simpleName}); open heckler or grant overlay permission and retry"
+            return "error: foreground service not allowed from background (${t.javaClass.simpleName}); use am start -n dev.stefan.heckler/.AdbStartActivity with the same extras, or open heckler / grant overlay permission and retry"
         }
         val ok = Engine.startManual(cfg, settings.safety, listening, mode, settings.reduceEffects)
         if (!ok) {
@@ -68,7 +68,7 @@ object Control {
             ContextCompat.startForegroundService(ctx, Intent(ctx, HecklerService::class.java).setAction(HecklerService.ACTION_SYNC))
         } catch (t: Throwable) {
             Log.e(TAG, "could not start foreground service", t)
-            return "error: foreground service not allowed from background (${t.javaClass.simpleName}); open heckler or grant overlay permission and retry"
+            return "error: foreground service not allowed from background (${t.javaClass.simpleName}); use am start -n dev.stefan.heckler/.AdbStartActivity with the same extras, or open heckler / grant overlay permission and retry"
         }
         val ok = Engine.startAuto(cfg, options, settings.safety, listening, urls, mode, settings.reduceEffects)
         if (!ok) {

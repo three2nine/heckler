@@ -643,9 +643,10 @@ object ReportWriter {
         }
 
         fun kv(k: String, v: String) {
-            val c = canvas ?: return
             val lines = wrap(v, pBody, pageW - margin * 2 - 58f)
             ensure(lines.size * 11.5f + 1f)
+            // ensure() may have started a new page — always re-read the current canvas
+            val c = canvas ?: return
             c.drawText(k, margin, y + 9f, pSmall)
             var yy = y + 9f
             for (ln in lines) {
@@ -699,8 +700,8 @@ object ReportWriter {
         }
 
         fun bodyRaw(text: String) {
-            val c = canvas ?: return
             ensure(11f)
+            val c = canvas ?: return
             c.drawText(text, margin, y + 8f, pTiny)
             y += 10.5f
         }
@@ -734,10 +735,11 @@ object ReportWriter {
         }
 
         fun chart(a: RunArtifacts) {
-            val c = canvas ?: return
             val totalW = pageW - margin * 2
             val chartH = 150f
             ensure(chartH + 60f)
+            // ensure() may have started a new page — take the canvas only after it
+            val c = canvas ?: return
             val left = margin + 24f
             val top = y + 6f
             val bottom = top + chartH

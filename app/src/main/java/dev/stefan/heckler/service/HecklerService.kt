@@ -54,6 +54,7 @@ class HecklerService : Service() {
     private var lastNotifSignature = ""
     private var lastNotifAt = 0L
     private var wasRunning = false
+    private var commandSeen = false
 
     private var overlayView: CutoutOverlayView? = null
     private var overlayParams: WindowManager.LayoutParams? = null
@@ -70,6 +71,7 @@ class HecklerService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        commandSeen = true
         when (intent?.action) {
             ACTION_SYNC -> {
                 val ui = Engine.ui.value
@@ -109,7 +111,9 @@ class HecklerService : Service() {
     }
 
     private fun onUi(ui: UiState) {
-        val wantOverlay = ui.running && ui.buttonMode == "overlay"
+        // overlay only while the target app (or anything else) is in front; heckler's own run screen
+        // already has the floating in-app cut-out button in the lower-left corner
+        val wantOverlay = ui.running && ui.buttonMode == "overlay" && !ui.appInForeground
         if (wantOverlay) showOverlay() else hideOverlay()
 
         if (wasRunning && !ui.running && ui.finished) {
@@ -139,6 +143,9 @@ class HecklerService : Service() {
     }
 
     private fun stopIfIdle() {
+        // never stop from the initial StateFlow emission before the first start command arrived:
+        // doing so would race the foreground-service promotion of ACTION_SYNC / ACTION_CAPTURE.
+        if (!commandSeen) return
         val ui = Engine.ui.value
         if (!Engine.isRunning && !captureBusy(ui)) {
             hideOverlay()

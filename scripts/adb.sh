@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
-# heckler — run adb on the build host where the phone is attached.
-# Usage: ./scripts/adb.sh shell "pm list packages | grep heckler"
-#        ./scripts/adb.sh install          (installs dist/heckler-debug.apk)
-#        ./scripts/adb.sh logcat-clear
-#        ./scripts/adb.sh logcat [lines]
+# heckler — run adb on the build host where the phone is attached (adb lives on the imac, not on the pi5).
+#
+# Usage:
+#   ./scripts/adb.sh install              install dist/heckler-debug.apk (keeps data)
+#   ./scripts/adb.sh install-clean        uninstall + fresh install
+#   ./scripts/adb.sh launch               force-stop + launcher intent, prints pid
+#   ./scripts/adb.sh logcat [lines]       heckler / crash lines
+#   ./scripts/adb.sh logcat-clear
+#   ./scripts/adb.sh shot [file.png]      screenshot from the phone to the pi5
+#   ./scripts/adb.sh pull [runId] [dest]  pull the app's files dir (or one run) from the phone to the pi5
+#   ./scripts/adb.sh shell "cmd"          adb shell command
+#   ./scripts/adb.sh <anything else>      passed to adb (e.g. devices -l)
 set -euo pipefail
 HOST="${HECKLER_HOST:-stefan@10.0.1.9}"
 LOCAL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,13 +37,29 @@ case "${1:-}" in
   logcat-clear)
     remote "adb logcat -c"
     ;;
-  pull-files)
-    mkdir -p "$LOCAL_DIR/dist/device-files"
-    remote "adb pull /sdcard/Android/data/$PKG/files/ $LOCAL_DIR/dist/device-files/ 2>/dev/null || true" 2>/dev/null || true
-    # adb pull runs on the build host: stage into a tarball and fetch it
-    ssh "$HOST" "tar -C /tmp -czf /tmp/heckler-files.tgz -C /sdcard/Android/data/$PKG files 2>/dev/null || true" 2>/dev/null || true
+  shot)
+    OUT="${2:-$LOCAL_DIR/dist/heckler-shot.png}"
+    ssh "$HOST" "source ~/dev/toolchain/env.sh >/dev/null 2>&1; adb exec-out screencap -p" > "$OUT"
+    echo "screenshot: $OUT"
+    ;;
+  pull)
+    RUN="${2:-}"
+    if [ -n "$RUN" ]; then
+      DEST="${3:-$LOCAL_DIR/dist/run-$RUN}"
+      remote "rm -rf /tmp/heckler-pull && adb pull /sdcard/Android/data/$PKG/files/runs/$RUN /tmp/heckler-pull >/dev/null"
+    else
+      DEST="${2:-$LOCAL_DIR/dist/device-files}"
+      remote "rm -rf /tmp/heckler-pull && adb pull /sdcard/Android/data/$PKG/files /tmp/heckler-pull >/dev/null"
+    fi
+    rm -rf "$DEST"
+    scp -qr "$HOST:/tmp/heckler-pull" "$DEST"
+    echo "pulled to $DEST"
+    ;;
+  shell)
+    shift
+    remote "adb shell $(printf '%q ' "$@")"
     ;;
   *)
-    if [ "${1:-}" = "shell" ]; then shift; remote "adb shell $(printf '%q ' "$@")"; else remote "adb $*"; fi
+    remote "adb $*"
     ;;
 esac

@@ -12,4 +12,11 @@
         <item name="android:windowSplashScreenBackground">#05070D</item>
         <item name="android:windowSplashScreenAnimationDuration">200</item>
     </style>
+
+    <style name="Theme.Heckler.Transparent" parent="@android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
 </resources>

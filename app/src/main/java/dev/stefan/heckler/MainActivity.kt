@@ -36,6 +36,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        Engine.setAppForeground(true)
+    }
+
+    override fun onPause() {
+        Engine.setAppForeground(false)
+        super.onPause()
+    }
+
     /**
      * Optional hardware trigger: volume up/down while heckler is in the foreground (and the
      * hardware trigger setting is on) logs a cut-out. Screen-off volume keys are not intercepted.
