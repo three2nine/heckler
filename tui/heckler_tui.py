@@ -1151,6 +1151,15 @@ def build_analysis_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     out: list[list[Seg]] = []
     w = max(40, inner_w)
 
+    if demo.is_live and not demo.running and not demo.cpu_hist:
+        out.append([Seg(f" {I_PLAY} AGENT IDLE", "title"),
+                    Seg("  no active run on heckler-agent", "warn")])
+        out.append([Seg("  press a in CONTROL to start an auto session, or m for a manual session", "default")])
+        out.append([Seg("  (click this terminal window first so it has keyboard focus)", "dim")])
+        out.append([])
+        out.append([Seg(" waiting for telemetry…", "dim")])
+        return out
+
     def section(title: str, note: str = "") -> None:
         segs = [Seg(title, "title")]
         if note:
@@ -1494,6 +1503,9 @@ def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
         hold = demo.step.hold
         dwell = min(demo.step_elapsed, hold)
         timing = f"dwell {dwell:.0f}/{hold:.0f} s"
+    elif demo.is_live and not demo.finished:
+        phase = "idle — waiting for start (a auto / m manual)"
+        timing = "no active run"
     else:
         phase = "session complete"
         timing = demo.finish_reason or "stopped"
