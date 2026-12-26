@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.2.3"
+TUI_VERSION = "2.2.4"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -2714,8 +2714,8 @@ def build_dashboard_lines(demo: DemoState, inner_w: int, include_now_playing: bo
         item(I_CLOCK, "track rem", "no data", "dim", "bad")
     else:
         track_ok = remaining >= needed and remaining > 0
-        item(I_CLOCK, "track rem", f"{remaining:.0f}s / {needed:.0f}s" + (" ok" if track_ok else " SHORT"),
-             "plugin" if track_ok else "warn", "good" if track_ok else "warn")
+        item(I_CLOCK, "track rem", f"{remaining:.0f}s / {needed:.0f}s" + (" ok" if track_ok else " TOO SHORT"),
+             "plugin" if track_ok else "bad", "good" if track_ok else "bad")
 
     section("OPTIONS")
     wanted = bool(getattr(demo, "churn_wanted", False))
