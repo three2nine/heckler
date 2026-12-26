@@ -26,11 +26,44 @@ python3 tui/heckler_tui.py --snapshot
 python3 tui/heckler_tui.py --snapshot --width 175 --height 60
 ```
 
-No third-party packages: Python 3.13 standard library + `curses`.
+No third-party packages: Python 3.9+ standard library + `curses` (runs on macOS
+system python3 3.9 and on the pi5's python 3.13).
 
-### Live path (pi5 -> iMac -> adb -> phone)
+### Install / uninstall (macOS / local machine)
+
+Package layout: `heckler_tui.py`, `install.sh`, `uninstall.sh`,
+`config.default.json`, `README.md`.
+
+```bash
+./install.sh      # installs ~/.local/bin/heckler-tui and ~/.config/heckler/config.json
+./uninstall.sh    # removes ~/.local/bin/heckler-tui and ~/.config/heckler/config.json
+```
+
+Configuration lives in `~/.config/heckler/config.json` (override path with
+`--config` or `HECKLER_CONFIG`):
+
+```json
+{
+  "transport": "auto",
+  "host": "stefan@10.0.1.9",
+  "serial": "",
+  "adb_path": ""
+}
+```
+
+`transport`: `local` runs `adb` directly on this machine (iMac with phone
+attached), `ssh` runs adb on `host` over ssh (pi5 setup), `auto` picks local
+when an adb binary is found, else ssh. `adb_path` can point at a specific adb;
+otherwise `PATH`, `~/Library/Android/sdk/platform-tools/adb`,
+`~/Android/Sdk/platform-tools/adb`, `/opt/homebrew/bin/adb` and
+`/usr/local/bin/adb` are tried. CLI flags `--transport`, `--host`,
+`--serial`, `--adb-path` override the config file.
+
+### Live path (local on iMac, or pi5 -> ssh -> iMac -> adb -> phone)
 
 ```
+heckler-tui (iMac) --adb--> Samsung phone --> heckler-agent
+
 heckler-tui (pi5) --ssh--> stefan@10.0.1.9 --adb--> Samsung phone --> heckler-agent
 ```
 

@@ -24,6 +24,7 @@ import os
 import random
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -35,6 +36,8 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
+TUI_VERSION = "1.2.0"
+DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
 
@@ -623,9 +626,10 @@ class SshAdbBackend:
 
     def __init__(self, host: str | None = None, serial: str | None = None,
                  package: str = "dev.stefan.heckler") -> None:
-        self.host = host or os.environ.get("HECKLER_SSH_HOST", "stefan@10.0.1.9")
+        self.host = host or os.environ.get("HECKLER_SSH_HOST", DEFAULT_HOST)
         self.serial = serial if serial is not None else os.environ.get("HECKLER_ADB_SERIAL", "")
         self.package = package
+        self.label = f"ssh {self.host}"
         self.lock = threading.Lock()
 
     def _run_adb(self, args: list[str], timeout: float = 8.0) -> str:
@@ -671,6 +675,85 @@ class SshAdbBackend:
     def start_activity(self, cmd: str) -> str:
         args = ["shell", "am", "start", "-n", f"{self.package}/.AdbStartActivity", "--es", "cmd", cmd]
         return self._run_adb(args, timeout=8.0).strip()
+
+
+def find_local_adb(configured: str = "") -> str:
+    """Locate a local adb binary (used when heckler-tui runs on the same host as the phone)."""
+    candidates = [
+        configured,
+        os.environ.get("HECKLER_ADB_PATH", ""),
+        shutil.which("adb") or "",
+        os.path.expanduser("~/Library/Android/sdk/platform-tools/adb"),
+        os.path.expanduser("~/Android/Sdk/platform-tools/adb"),
+        "/opt/homebrew/bin/adb",
+        "/usr/local/bin/adb",
+    ]
+    for c in candidates:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return ""
+
+
+class LocalAdbBackend(SshAdbBackend):
+    """Runs adb directly on this machine (e.g. heckler-tui on the iMac with the phone attached)."""
+
+    def __init__(self, serial: str | None = None, package: str = "dev.stefan.heckler",
+                 adb_path: str = "") -> None:
+        super().__init__(host="local", serial=serial, package=package)
+        self.label = "local adb"
+        self.adb_path = find_local_adb(adb_path) or (adb_path or "adb")
+
+    def _run_adb(self, args: list[str], timeout: float = 8.0) -> str:
+        cmd = [self.adb_path] + (["-s", self.serial] if self.serial else []) + args
+        with self.lock:
+            try:
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                raise AgentError(f"adb timeout after {timeout:.0f}s")
+            except FileNotFoundError:
+                raise AgentError(f"adb not found ({self.adb_path}); set adb_path in ~/.config/heckler/config.json or install platform-tools")
+        if p.returncode != 0:
+            lines = (p.stderr or p.stdout or "").strip().splitlines()
+            raise AgentError(lines[-1] if lines else f"adb exit {p.returncode}")
+        return p.stdout
+
+
+DEFAULT_CONFIG = {
+    "transport": "auto",          # auto | local | ssh
+    "host": DEFAULT_HOST,         # ssh host for transport=ssh
+    "serial": "",                 # optional adb -s serial
+    "adb_path": "",               # optional explicit adb binary for transport=local
+}
+
+
+def config_path() -> str:
+    return os.path.expanduser(os.environ.get("HECKLER_CONFIG", "~/.config/heckler/config.json"))
+
+
+def load_config(path: str | None = None) -> dict:
+    cfg = dict(DEFAULT_CONFIG)
+    p = path or config_path()
+    try:
+        with open(os.path.expanduser(p), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            for k in DEFAULT_CONFIG:
+                if k in data and data[k] is not None:
+                    cfg[k] = data[k]
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
+    return cfg
+
+
+def make_backend(transport: str, host: str, serial: str, adb_path: str) -> SshAdbBackend:
+    t = (transport or "auto").lower()
+    if t == "auto":
+        t = "local" if find_local_adb(adb_path or "") else "ssh"
+    if t == "local":
+        return LocalAdbBackend(serial=serial or None, adb_path=adb_path or "")
+    return SshAdbBackend(host=host, serial=serial or None)
 
 
 class LivePoller:
@@ -729,12 +812,12 @@ class LivePoller:
 class LiveState(DemoState):
     """Read-only TUI view model populated from heckler-agent snapshots."""
 
-    def __init__(self, host: str) -> None:
+    def __init__(self, label: str) -> None:
         self.is_live = True
         self.connection_error = ""
         self.next_label = ""
         self.device = "connecting…"
-        self.agent = f"heckler-agent · adb via {host}"
+        self.agent = f"heckler-agent · adb via {label}"
         self.run_id = "—"
         self.mode = ""
         self.running = False
@@ -1399,7 +1482,7 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
 def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
     # row 1 — identity bar
     demo_badge = "LIVE AGENT DATA" if demo.is_live else "DEMO DATA — FICTITIOUS"
-    left = f" {I_TERM} heckler-tui 0.1.0-draft"
+    left = f" {I_TERM} heckler-tui {TUI_VERSION}"
     mid = f"  ·  {I_WARN} {demo_badge}  ·  {I_COGS} {demo.agent}"
     right = f"  ·  {I_CHIP} {demo.device}"
     row1 = pad_segments([Seg(left + mid + right, "bar")], width, "bar")
@@ -1841,7 +1924,7 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
         poller: LivePoller | None = None
         applied_version = 0
         if backend is not None:
-            state = LiveState(backend.host)
+            state = LiveState(backend.label)
             try:
                 state.update_snapshot(backend.snapshot())
             except Exception as e:
@@ -2353,11 +2436,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="heckler-tui — live agent dashboard (or --demo with fictitious data)")
     parser.add_argument("--demo", action="store_true", help="run the interactive demo with invented data")
     parser.add_argument("--live", "--agent", dest="live", action="store_true",
-                        help="connect to heckler-agent over ssh -> adb on the iMac (default interactive mode)")
-    parser.add_argument("--host", default=os.environ.get("HECKLER_SSH_HOST", "stefan@10.0.1.9"),
-                        help="ssh host where adb and the phone live (default stefan@10.0.1.9)")
-    parser.add_argument("--serial", default=os.environ.get("HECKLER_ADB_SERIAL", ""),
+                        help="connect to heckler-agent (default interactive mode)")
+    parser.add_argument("--transport", choices=["auto", "local", "ssh"], default=None,
+                        help="adb transport: local = adb on this machine, ssh = adb on the iMac (auto picks local if adb exists locally)")
+    parser.add_argument("--host", default=None,
+                        help=f"ssh host where adb and the phone live (default {DEFAULT_HOST})")
+    parser.add_argument("--serial", default=None,
                         help="optional adb serial when several devices are attached")
+    parser.add_argument("--adb-path", default=None, help="explicit adb binary path for local transport")
+    parser.add_argument("--config", default=None,
+                        help="config file path (default ~/.config/heckler/config.json)")
     parser.add_argument("--snapshot", action="store_true", help="print a static demo preview and exit")
     parser.add_argument("--key-test", action="store_true", help="open the key repeat test panel immediately")
     parser.add_argument("--width", type=int, default=175, help="snapshot width in columns (default 175)")
@@ -2367,10 +2455,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.snapshot:
         print_snapshot(DemoState(), args.width, args.height)
         return 0
+
+    cfg = load_config(args.config)
+    transport = args.transport if args.transport is not None else str(cfg.get("transport") or "auto")
+    host = args.host if args.host is not None else (
+        os.environ.get("HECKLER_SSH_HOST") or str(cfg.get("host") or DEFAULT_HOST)
+    )
+    serial = args.serial if args.serial is not None else (
+        os.environ.get("HECKLER_ADB_SERIAL") if os.environ.get("HECKLER_ADB_SERIAL") is not None
+        else str(cfg.get("serial") or "")
+    )
+    adb_path = args.adb_path if args.adb_path is not None else str(cfg.get("adb_path") or "")
+
     live_mode = args.live or not (args.demo or args.key_test)
     try:
         if live_mode:
-            backend = SshAdbBackend(host=args.host, serial=args.serial or None)
+            backend = make_backend(transport, host, serial, adb_path)
             run_curses(DemoState(), start_key_test=args.key_test, backend=backend)
         else:
             run_curses(DemoState(), start_key_test=args.key_test)
