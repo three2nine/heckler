@@ -18,7 +18,13 @@ data class AppSettings(
     val overlayY: Int = -1,
     /** Last dragged position of the in-app floating cutout button on the run screen (root-box px, -1 = default lower-left). */
     val appButtonX: Int = -1,
-    val appButtonY: Int = -1
+    val appButtonY: Int = -1,
+    /** Last dragged position of the smaller STOP overlay button (screen px, -1 = default above the cutout button). */
+    val stopOverlayX: Int = -1,
+    val stopOverlayY: Int = -1,
+    /** Last dragged position of the in-app STOP fallback button (root-box px). */
+    val stopButtonX: Int = -1,
+    val stopButtonY: Int = -1
 )
 
 fun defaultManualConfigs(): Map<String, ManualModuleConfig> = mapOf(
@@ -153,6 +159,10 @@ object SettingsStore {
         o.put("overlayY", s.overlayY)
         o.put("appButtonX", s.appButtonX)
         o.put("appButtonY", s.appButtonY)
+        o.put("stopOverlayX", s.stopOverlayX)
+        o.put("stopOverlayY", s.stopOverlayY)
+        o.put("stopButtonX", s.stopButtonX)
+        o.put("stopButtonY", s.stopButtonY)
         return o
     }
 
@@ -233,7 +243,11 @@ object SettingsStore {
             overlayX = o.optInt("overlayX", -1),
             overlayY = o.optInt("overlayY", -1),
             appButtonX = o.optInt("appButtonX", -1),
-            appButtonY = o.optInt("appButtonY", -1)
+            appButtonY = o.optInt("appButtonY", -1),
+            stopOverlayX = o.optInt("stopOverlayX", -1),
+            stopOverlayY = o.optInt("stopOverlayY", -1),
+            stopButtonX = o.optInt("stopButtonX", -1),
+            stopButtonY = o.optInt("stopButtonY", -1)
         )
     }
 }

@@ -12,7 +12,8 @@ import dev.stefan.heckler.engine.Engine
  *
  *   adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd state
  *   ... --es cmd report | events | thresholds | telemetry | ping
- *   ... --es cmd stop | tap | undo | capture_stop
+ *   ... --es cmd stop | tap | undo | audio_stop | audio_continue | capture_stop
+ *   (optional --es source <label> for tap/audio_stop/audio_continue, default "adb")
  *
  * Starting a run straight from a broadcast only works while heckler is in the foreground (or holds
  * the overlay permission) because Android 14 blocks foreground-service starts from the background.
@@ -44,6 +45,7 @@ class AdbCommandReceiver : BroadcastReceiver() {
         val ctx = context.applicationContext
         Control.init(ctx)
         val cmd = (intent.getStringExtra("cmd") ?: "").trim().lowercase()
+        val source = (intent.getStringExtra("source") ?: "adb").trim().ifEmpty { "adb" }
         val result: String = try {
             when (cmd) {
                 "ping" -> "pong"
@@ -58,13 +60,15 @@ class AdbCommandReceiver : BroadcastReceiver() {
                     Engine.requestStop("adb_stop")
                     "stopping"
                 } else "not running"
-                "tap" -> if (Engine.registerTap("adb")) "accepted" else "ignored (not running, stopping, or inside the 350 ms double-tap debounce)"
+                "tap" -> if (Engine.registerTap(source)) "accepted" else "ignored (not running, stopping, or inside the 350 ms double-tap debounce)"
+                "audio_stop" -> Engine.registerAudioStop(source)
+                "audio_continue" -> Engine.registerAudioContinue(source)
                 "undo" -> Engine.undoLastTapWithReason()
                 "capture_stop" -> {
                     Control.disableCapture(ctx)
                     "capture stopped"
                 }
-                else -> "unknown cmd '$cmd'. supported: ping, state, report, events, thresholds, telemetry, start_manual, start_auto, stop, tap, undo, capture_stop"
+                else -> "unknown cmd '$cmd'. supported: ping, state, report, events, thresholds, telemetry, start_manual, start_auto, stop, tap, undo, audio_stop, audio_continue, capture_stop"
             }
         } catch (t: Throwable) {
             "error: ${t.javaClass.simpleName}: ${t.message}"

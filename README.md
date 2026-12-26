@@ -7,7 +7,7 @@ Standalone, universal, non-root. Name always lowercase: **heckler**.
 | | |
 |---|---|
 | applicationId / package | `dev.stefan.heckler` |
-| label | `heckler` |
+| label | `heckler-agent` |
 | minSdk / targetSdk / compileSdk | 29 (Android 10) / 35 / 35 |
 | stack | Kotlin 2.0.21, Jetpack Compose (BOM 2024.12.01), Material3, AGP 8.7.3, Gradle 8.9, JDK 21 |
 | root | not required; no optional extra needs root |
@@ -104,6 +104,8 @@ adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd 
   --es modules cpu,memory --ei cpu 60 --ei memory 45 --ei duration 0
 
 adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd tap     # log a cutout (same 350 ms double-tap debounce)
+adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd audio_stop      # ',' audio has stopped (opens silence interval)
+adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd audio_continue  # '.' audio has continued (closes interval, returns durationMs)
 adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd undo    # undo last cutout (auto restores controller state)
 adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd stop    # smooth stop + report
 adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd capture_stop
@@ -148,7 +150,7 @@ Each step is clamped to the remaining budget at start; escalation is fully deter
 
 ## Listening setup & cutout button
 
-- **Floating overlay** (default, needs “draw over other apps” consent): the big flat dark **cutout** button floats over the target audio app, starting in the lower-left corner. Drag it anywhere; the position is saved on drop (in heckler's settings) and restored on the next run and after app restarts (`reset cutout positions` in settings brings it back). It vibrates + shows “logged” on every accepted tap; a drag never logs a cutout.
+- **Floating overlay** (default, needs “draw over other apps” consent): the big flat dark **cutout** button and a smaller red **STOP** button (two taps within 1.5 s to confirm) float over the target audio app, starting in the lower-left corner. Drag either anywhere; both positions are saved on drop and restored on the next run and after app restarts. The cutout button vibrates + shows “logged” on every accepted tap; a drag never logs a cutout. While heckler-agent’s own minimal screen is in front, matching draggable fallback buttons appear in-app instead.
 - **In-app floating button** (while heckler's own run screen is in front, the overlay is hidden): the same button floats over the run screen, so the rest of the run screen scrolls freely underneath. It is draggable too — tap and drag are separated by touch slop in one gesture detector, so a drag moves the button and never logs a cutout. Its dropped position is stored as `appButtonX/appButtonY` in settings and restored on the next run and after app restarts.
 - **Tap feedback & debounce:** an accepted tap vibrates and shows “logged / cutout saved” for ~0.9 s and updates the count badge. There is only a **350 ms** double-tap debounce (earlier versions blocked taps for 2.5 s with a “wait…” ring, which felt like the button stopped working); after 350 ms new taps are accepted again even while “logged” is still showing. The overlay shows “wait…” only for that 350 ms debounce ring.
 - **Heckler foreground mode** (fallback when overlay permission is missing, recorded as such in the report): heckler stays on screen, audio app keeps playing in the background.

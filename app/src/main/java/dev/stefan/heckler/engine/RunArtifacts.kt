@@ -26,6 +26,7 @@ data class RunArtifacts(
     val combosSkippedReason: String,
     val events: List<EventRecord>,
     val gaps: List<GapRecord>,
+    val audioStops: List<AudioStopRecord>,
     val samples: List<TelemetrySample>,
     val violations: List<ViolationRecord>,
     val safetyOk: Boolean,

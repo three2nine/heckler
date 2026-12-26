@@ -60,7 +60,10 @@ data class UiState(
     val updatedWall: Long = 0L,
     val activeStressorIds: List<String> = emptyList(),
     val clipboardInfo: String = "",
-    val appInForeground: Boolean = false
+    val appInForeground: Boolean = false,
+    val audioStopped: Boolean = false,
+    val audioStopElapsedSec: Int = 0,
+    val audioStopsCount: Int = 0
 )
 
 /**
@@ -127,6 +130,8 @@ object Engine {
     private var overlayActive = false
     private var overlayX = -1
     private var overlayY = -1
+    private var stopOverlayX = -1
+    private var stopOverlayY = -1
     @Volatile private var appInForeground = false
     private var lastAttributionText = ""
     private var lastDurationAutoMs = 0L
@@ -141,6 +146,8 @@ object Engine {
     private var eventSeq = 0
     private val gaps = ArrayList<GapRecord>()
     private var gapSeq = 0
+    private val audioStops = ArrayList<AudioStopRecord>()
+    private var audioStopSeq = 0
     private val violations = ArrayList<ViolationRecord>()
     private val trimEvents = ArrayList<Pair<Long, Int>>()
     private var safetyOk = true
@@ -337,6 +344,7 @@ object Engine {
         pendingStopReason = ""
         events.clear(); eventSeq = 0
         gaps.clear(); gapSeq = 0
+        audioStops.clear(); audioStopSeq = 0
         violations.clear(); trimEvents.clear()
         allSamples.clear(); ring.clear()
         sampleSeq = 0
@@ -633,6 +641,14 @@ object Engine {
         val samplesSnap = allSamples.toList()
         val eventsSnap = events.toList()
         val gapsSnap = gaps.toList()
+        // close any still-open target-audio stop as unrecovered at run end
+        for (rec in audioStops) {
+            if (rec.tEndMs == null) {
+                rec.durationMs = (tMs - rec.tStartMs).coerceAtLeast(0L)
+                rec.recovered = false
+            }
+        }
+        val audioStopsSnap = audioStops.toList()
         val first = samplesSnap.firstOrNull()
         val last = samplesSnap.lastOrNull()
         val thresholds = c?.thresholds() ?: emptyList()
@@ -659,6 +675,7 @@ object Engine {
             combosSkippedReason = c?.combosSkippedReason ?: "",
             events = eventsSnap,
             gaps = gapsSnap,
+            audioStops = audioStopsSnap,
             samples = samplesSnap,
             violations = violations.toList(),
             safetyOk = safetyOk,
@@ -786,6 +803,57 @@ object Engine {
             writeStateFile(now)
             publishUi(now)
             return true
+        }
+    }
+
+    /**
+     * Marks "target audio has stopped" (TUI comma / overlay long action / adb audio_stop).
+     * Opens a silence interval stamped on the same monotonic clock as cutout taps.
+     */
+    fun registerAudioStop(source: String = "adb"): String {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            if (!running || stopping) return "ignored (not running or stopping)"
+            val open = activeAudioStop()
+            if (open != null) return "ignored (audio already marked stopped at t=${open.tStartMs}ms)"
+            val tMs = (now - runStartMono).coerceAtLeast(0L)
+            val c = autoController
+            val cur = currentStep
+            val phaseTitle = if (mode == RunMode.AUTO && cur != null) cur.title else manualTitle()
+            val rec = AudioStopRecord(
+                id = ++audioStopSeq,
+                source = source,
+                tStartMs = tMs,
+                monoStartNanos = SystemClock.elapsedRealtimeNanos(),
+                tStartWallMs = System.currentTimeMillis(),
+                mode = mode?.name?.lowercase() ?: "manual",
+                phaseText = phaseTitle,
+                intensities = intensities.toMap()
+            )
+            audioStops.add(rec)
+            Log.i(TAG, "audio stop #${rec.id} [$source] started at t=${tMs}ms phase='$phaseTitle'")
+            writeStateFile(now)
+            publishUi(now)
+            return "accepted audio_stop #${rec.id} at t=${tMs}ms"
+        }
+    }
+
+    /** Marks "target audio has continued" and closes the open silence interval with its duration. */
+    fun registerAudioContinue(source: String = "adb"): String {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            if (!running || stopping) return "ignored (not running or stopping)"
+            val rec = activeAudioStop() ?: return "ignored (audio is not marked stopped)"
+            val tMs = (now - runStartMono).coerceAtLeast(0L)
+            rec.tEndMs = tMs
+            rec.monoEndNanos = SystemClock.elapsedRealtimeNanos()
+            rec.tEndWallMs = System.currentTimeMillis()
+            rec.durationMs = (tMs - rec.tStartMs).coerceAtLeast(0L)
+            rec.recovered = true
+            Log.i(TAG, "audio stop #${rec.id} [$source] continued at t=${tMs}ms after ${rec.durationMs}ms")
+            writeStateFile(now)
+            publishUi(now)
+            return "accepted audio_continue #${rec.id} durationMs=${rec.durationMs}"
         }
     }
 
@@ -978,9 +1046,14 @@ object Engine {
             updatedWall = System.currentTimeMillis(),
             activeStressorIds = intensities.filter { it.value > 0.5f }.keys.toList(),
             clipboardInfo = if (clipboardAtWall > 0) "copied $clipboardKind to clipboard (${clipboardChars} chars)" else "",
-            appInForeground = appInForeground
+            appInForeground = appInForeground,
+            audioStopped = activeAudioStop() != null,
+            audioStopElapsedSec = activeAudioStop()?.let { ((tMs - it.tStartMs) / 1000L).toInt().coerceAtLeast(0) } ?: 0,
+            audioStopsCount = audioStops.size
         )
     }
+
+    private fun activeAudioStop(): AudioStopRecord? = audioStops.lastOrNull { it.tEndMs == null }
 
     private fun writeEventsFile() {
         val sb = StringBuilder()
@@ -1061,6 +1134,10 @@ object Engine {
         o.put("objectiveGaps", JSONObject().put("count", gaps.size).put("last", gaps.lastOrNull()?.let { g ->
             JSONObject().put("tStartMs", g.tStartMs).put("durationMs", g.durationMs).put("phaseText", g.phaseText)
         } ?: JSONObject.NULL))
+        val openStop = activeAudioStop()
+        o.put("audioStopActive", openStop != null)
+        o.put("audioStopElapsedMs", openStop?.let { (tMs - it.tStartMs).coerceAtLeast(0L) } ?: 0L)
+        o.put("audioStops", JSONArray().also { arr -> audioStops.forEach { arr.put(it.toJson()) } })
         o.put("safety", JSONObject().put("ok", safetyOk).put("status", safetyText).put("violations", JSONArray(violations.map { JSONObject().put("tMs", it.tMs).put("reason", it.reason) })))
         o.put("capture", JSONObject().put("state", captureStateText).put("listening", captureListening).put("gapActive", gapActive).put("dbfs", currentDbfs?.let { round1(it) } ?: JSONObject.NULL))
         o.put("thresholds", thresholdsJson(c))
@@ -1069,6 +1146,7 @@ object Engine {
         o.put("buttonMode", effectiveButtonMode)
         o.put("overlayActive", overlayActive)
         o.put("overlayPosition", if (overlayX >= 0 && overlayY >= 0) JSONObject().put("x", overlayX).put("y", overlayY) else JSONObject.NULL)
+        o.put("stopOverlayPosition", if (stopOverlayX >= 0 && stopOverlayY >= 0) JSONObject().put("x", stopOverlayX).put("y", stopOverlayY) else JSONObject.NULL)
         o.put("step", JSONObject().put("kind", step?.kind?.name?.lowercase() ?: JSONObject.NULL).put("stressor", step?.stressor ?: JSONObject.NULL).put("levelIdx", step?.levelIdx ?: -1).put("level", step?.level ?: 0f).put("trialNo", step?.trialNo ?: 0))
         o.put("cpuWorkers", modules[Stressors.CPU]?.workerCount ?: 0)
         o.put("moduleDetails", JSONObject().also { j ->
@@ -1194,6 +1272,13 @@ object Engine {
         synchronized(lock) {
             overlayX = x
             overlayY = y
+        }
+    }
+
+    fun noteStopOverlayPosition(x: Int, y: Int) {
+        synchronized(lock) {
+            stopOverlayX = x
+            stopOverlayY = y
         }
     }
 

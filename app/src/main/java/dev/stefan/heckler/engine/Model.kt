@@ -222,6 +222,40 @@ data class TelemetrySample(
     }
 }
 
+data class AudioStopRecord(
+    val id: Int,
+    val source: String,
+    val tStartMs: Long,
+    val monoStartNanos: Long,
+    val tStartWallMs: Long,
+    val mode: String,
+    val phaseText: String,
+    val intensities: Map<String, Float>,
+    var tEndMs: Long? = null,
+    var monoEndNanos: Long? = null,
+    var tEndWallMs: Long? = null,
+    var durationMs: Long = 0L,
+    var recovered: Boolean = false
+) {
+    fun toJson(): JSONObject {
+        val o = JSONObject()
+        o.put("id", id)
+        o.put("source", source)
+        o.put("tStartMs", tStartMs)
+        o.put("monoStartNanos", monoStartNanos)
+        o.put("tStartWallMs", tStartWallMs)
+        o.put("tEndMs", tEndMs ?: JSONObject.NULL)
+        o.put("monoEndNanos", monoEndNanos ?: JSONObject.NULL)
+        o.put("tEndWallMs", tEndWallMs ?: JSONObject.NULL)
+        o.put("durationMs", durationMs)
+        o.put("recovered", recovered)
+        o.put("mode", mode)
+        o.put("phaseText", phaseText)
+        o.put("intensities", JSONObject().also { j -> intensities.forEach { (k, v) -> j.put(k, round1(v)) } })
+        return o
+    }
+}
+
 data class GapRecord(
     val id: Int,
     val tStartMs: Long,

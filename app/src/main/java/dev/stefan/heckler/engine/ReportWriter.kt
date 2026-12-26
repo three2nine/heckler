@@ -43,6 +43,7 @@ object ReportWriter {
     fun finishReasonText(reason: String): String = when {
         reason == "auto_protocol_complete" -> "auto protocol completed"
         reason == "user_stop" -> "stopped by user (STOP)"
+        reason == "user_stop_overlay" -> "stopped from the overlay STOP button"
         reason == "notification_stop" -> "stopped from the foreground notification"
         reason == "adb_stop" -> "stopped via adb"
         reason == "manual_modules_finished" -> "all manual modules finished their set duration"
@@ -224,6 +225,7 @@ object ReportWriter {
         o.put("combosSkippedReason", a.combosSkippedReason)
         o.put("events", JSONArray(a.events.map { it.toJson() }))
         o.put("objectiveGaps", JSONArray(a.gaps.map { gapToJson(it) }))
+        o.put("audioStops", JSONArray(a.audioStops.map { it.toJson() }))
 
         val conclusion = JSONObject()
         if (a.conclusion != null) {
@@ -368,6 +370,19 @@ object ReportWriter {
             sb.append("- ${formatElapsed((g.optLong("tStartMs") / 1000).toInt())} gap ${g.optLong("durationMs")} ms · min ${cleanNumber(g.optDouble("minDbfs").toFloat())} dBFS · ${g.optString("phaseText")}\n")
         }
         if (gaps.length() > 25) sb.append("- … ${gaps.length() - 25} more in report.json\n")
+        sb.append("\n")
+
+        val stops = r.optJSONArray("audioStops") ?: JSONArray()
+        sb.append("audio stops (${stops.length()})\n")
+        if (stops.length() == 0) sb.append("- none\n")
+        for (i in 0 until minOf(stops.length(), 25)) {
+            val s = stops.optJSONObject(i) ?: continue
+            val recovered = s.optBoolean("recovered")
+            val dur = s.optLong("durationMs")
+            sb.append("- stop #${s.optInt("id")} at ${formatElapsed((s.optLong("tStartMs") / 1000).toInt())} · ")
+            sb.append("${dur} ms · ${if (recovered) "recovered (audio continued)" else "still silent at run end"} · ${s.optString("phaseText")}\n")
+        }
+        if (stops.length() > 25) sb.append("- … ${stops.length() - 25} more in report.json\n")
         sb.append("\n")
 
         sb.append("safety watchdogs\n")
@@ -555,6 +570,14 @@ object ReportWriter {
             w.bullet("${formatElapsed((g.tStartMs / 1000).toInt())} — ${g.durationMs} ms (min ${cleanNumber(g.minDbfs)} dBFS) during ${g.phaseText.ifEmpty { "session" }}")
         }
         if (a.gaps.size > 30) w.bodySmall("… ${a.gaps.size - 30} more in report.json / events.jsonl")
+        w.gap(8f)
+        w.heading("audio stops (${a.audioStops.size})")
+        if (a.audioStops.isEmpty()) w.bullet("none")
+        for (s in a.audioStops.take(20)) {
+            val state = if (s.recovered) "recovered after ${s.durationMs} ms" else "still silent at run end (${s.durationMs} ms)"
+            w.bullet("#${s.id} at ${formatElapsed((s.tStartMs / 1000).toInt())} — $state — ${s.phaseText}")
+        }
+        if (a.audioStops.size > 20) w.bodySmall("… ${a.audioStops.size - 20} more in report.json")
         w.gap(8f)
         w.heading("safety")
         val viol = safety.optJSONArray("violations") ?: JSONArray()

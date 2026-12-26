@@ -59,6 +59,8 @@ class HecklerService : Service() {
 
     private var overlayView: CutoutOverlayView? = null
     private var overlayParams: WindowManager.LayoutParams? = null
+    private var stopOverlayView: StopOverlayView? = null
+    private var stopOverlayParams: WindowManager.LayoutParams? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -285,13 +287,14 @@ class HecklerService : Service() {
     private fun showOverlay() {
         if (overlayView != null) return
         if (!Control.overlayAllowed(this)) {
-            // permission was revoked while running: fall back to in-app button
+            // permission was revoked while running: fall back to in-app buttons
             Engine.setButtonMode("foreground")
             return
         }
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val dm = resources.displayMetrics
         val size = (118 * dm.density).toInt()
+        val stopSize = (76 * dm.density).toInt()
         val view = CutoutOverlayView(
             context = this,
             onTap = { Engine.registerTap("overlay") },
@@ -338,22 +341,82 @@ class HecklerService : Service() {
             Engine.setOverlayActive(true)
             Log.i(TAG, "overlay cutout button shown at x=${lp.x} y=${lp.y} size=${size}px")
         } catch (t: Throwable) {
-            Log.e(TAG, "overlay add failed; falling back to in-app button", t)
+            Log.e(TAG, "overlay add failed; falling back to in-app buttons", t)
             Engine.setButtonMode("foreground")
             Engine.setOverlayActive(false)
+            return
+        }
+        // smaller STOP button, default just above the cutout button; draggable + persisted
+        val stopView = StopOverlayView(
+            context = this,
+            onStop = {
+                Engine.requestStop("user_stop_overlay")
+                Log.i(TAG, "overlay STOP confirmed by user")
+            },
+            onDrag = { dx, dy ->
+                val slp = stopOverlayParams
+                val sv = stopOverlayView
+                if (slp != null && sv != null) {
+                    slp.x = (slp.x + dx.toInt()).coerceIn(0, (dm.widthPixels - stopSize).coerceAtLeast(0))
+                    slp.y = (slp.y + dy.toInt()).coerceIn(0, (dm.heightPixels - stopSize).coerceAtLeast(0))
+                    try {
+                        wm.updateViewLayout(sv, slp)
+                    } catch (_: Exception) {
+                    }
+                }
+            },
+            onDragEnd = {
+                val slp = stopOverlayParams
+                if (slp != null) {
+                    SettingsStore.update { it.copy(stopOverlayX = slp.x, stopOverlayY = slp.y) }
+                    Engine.noteStopOverlayPosition(slp.x, slp.y)
+                    Log.i(TAG, "overlay stop button dragged to x=${slp.x} y=${slp.y} (saved)")
+                }
+            }
+        )
+        val slp = WindowManager.LayoutParams(
+            stopSize, stopSize,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        slp.gravity = Gravity.TOP or Gravity.START
+        val defaultStopX = defaultX
+        val defaultStopY = (defaultY - stopSize - (14 * dm.density).toInt()).coerceAtLeast(0)
+        slp.x = (if (settings.stopOverlayX >= 0) settings.stopOverlayX else defaultStopX).coerceIn(0, (dm.widthPixels - stopSize).coerceAtLeast(0))
+        slp.y = (if (settings.stopOverlayY >= 0) settings.stopOverlayY else defaultStopY).coerceIn(0, (dm.heightPixels - stopSize).coerceAtLeast(0))
+        Engine.noteStopOverlayPosition(slp.x, slp.y)
+        try {
+            wm.addView(stopView, slp)
+            stopOverlayView = stopView
+            stopOverlayParams = slp
+            Log.i(TAG, "overlay stop button shown at x=${slp.x} y=${slp.y} size=${stopSize}px")
+        } catch (t: Throwable) {
+            Log.e(TAG, "overlay stop button add failed; cutout button stays available", t)
         }
     }
 
     private fun hideOverlay() {
-        val v = overlayView ?: return
-        try {
-            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            wm.removeView(v)
-        } catch (_: Exception) {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val sv = stopOverlayView
+        if (sv != null) {
+            try {
+                wm.removeView(sv)
+            } catch (_: Exception) {
+            }
+            stopOverlayView = null
+            stopOverlayParams = null
         }
-        overlayView = null
-        overlayParams = null
-        Engine.setOverlayActive(false)
+        val v = overlayView
+        if (v != null) {
+            try {
+                wm.removeView(v)
+            } catch (_: Exception) {
+            }
+            overlayView = null
+            overlayParams = null
+            Engine.setOverlayActive(false)
+        }
     }
 
     override fun onDestroy() {
