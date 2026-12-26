@@ -273,6 +273,9 @@ class AutoController(val cfg: AutoConfig) {
     fun onTap(now: Long): TickResult {
         if (!started || finished) return TickResult.None
         val cur = current ?: return TickResult.None
+        // snapshot before EVERY tap (baseline/control/recovery/ramp-down taps too) so undo can
+        // roll back the log entries, counters and any queued steps of the last reported cutout
+        savedSnap = snapshot()
         when (cur.kind) {
             StepKind.BASELINE -> {
                 baselineTaps++
@@ -303,7 +306,6 @@ class AutoController(val cfg: AutoConfig) {
                 return TickResult.None
             }
             else -> {
-                savedSnap = snapshot()
                 finishCurrent(now, tapped = true)
                 return afterFinish(now)
             }

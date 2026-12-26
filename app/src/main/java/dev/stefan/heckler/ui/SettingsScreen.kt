@@ -46,10 +46,17 @@ fun SettingsScreen(
     val settings by SettingsStore.flow.collectAsStateWithLifecycle()
     val cores = remember { Runtime.getRuntime().availableProcessors() }
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
     LaunchedEffect(confirmClear) {
         if (confirmClear) {
             delay(3000)
             confirmClear = false
+        }
+    }
+    LaunchedEffect(confirmReset) {
+        if (confirmReset) {
+            delay(3000)
+            confirmReset = false
         }
     }
     Column(
@@ -287,9 +294,9 @@ fun SettingsScreen(
                 color = Hk.InkFaint, fontSize = 11.5.sp, lineHeight = 16.sp
             )
             Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GlassButton(
-                    if (confirmClear) "tap again to clear all reports" else "clear history",
+                    if (confirmClear) "tap again to clear reports" else "clear history",
                     compact = true, enabled = !ui.running, modifier = Modifier.weight(1f)
                 ) {
                     if (confirmClear) {
@@ -299,7 +306,23 @@ fun SettingsScreen(
                         confirmClear = true
                     }
                 }
+                GlassButton(
+                    if (confirmReset) "tap again to reset all" else "reset settings",
+                    compact = true, enabled = !ui.running, modifier = Modifier.weight(1f)
+                ) {
+                    if (confirmReset) {
+                        SettingsStore.resetAll()
+                        confirmReset = false
+                    } else {
+                        confirmReset = true
+                    }
+                }
             }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "reset settings restores every setting to its default: module configs, auto protocol and module options, safety limits, listening setup, cutout button positions and appearance. reports, runs and history are kept.",
+                color = Hk.InkFaint, fontSize = 11.sp, lineHeight = 15.sp
+            )
         }
 
         Spacer(Modifier.height(12.dp))

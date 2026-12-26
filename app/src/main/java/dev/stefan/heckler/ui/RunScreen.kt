@@ -37,6 +37,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +77,7 @@ import dev.stefan.heckler.engine.cleanNumber
 import dev.stefan.heckler.engine.formatElapsed
 import dev.stefan.heckler.engine.round1
 import dev.stefan.heckler.service.Control
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
@@ -186,6 +188,13 @@ fun RunScreen(
         GlassCard(tint = Hk.Accent2, contentPadding = PaddingValues(16.dp)) {
             val events = ui.events.filter { !it.undone }
             val last = events.lastOrNull()
+            var undoMsg by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(undoMsg) {
+                if (undoMsg != null) {
+                    delay(3500)
+                    undoMsg = null
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("cutouts", color = Hk.InkFaint, fontSize = 11.5.sp, letterSpacing = 0.4.sp)
@@ -200,7 +209,14 @@ fun RunScreen(
                     }
                 }
                 Spacer(Modifier.width(12.dp))
-                GlassButton("undo last", compact = true, enabled = last != null) { Engine.undoLastTap() }
+                GlassButton("undo last", compact = true, enabled = last != null) {
+                    val r = Engine.undoLastTapWithReason()
+                    undoMsg = if (r == "undone") "last cutout undone" else r
+                }
+            }
+            if (undoMsg != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(undoMsg ?: "", color = if (undoMsg == "last cutout undone") Hk.Good else Hk.Warn, fontSize = 11.5.sp, lineHeight = 15.sp)
             }
             if (last != null) {
                 Spacer(Modifier.height(6.dp))

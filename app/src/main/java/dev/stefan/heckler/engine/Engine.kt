@@ -73,7 +73,6 @@ object Engine {
     private const val RING_SIZE = 25
     private const val SNAPSHOT_AFTER_MS = 5000L
     const val LOCKOUT_MS = 350L
-    private const val UNDO_WINDOW_MS = 12000L
 
     private lateinit var appCtx: Context
     private val lock = Any()
@@ -763,11 +762,10 @@ object Engine {
             if (mode == RunMode.AUTO && c != null && cur != null) {
                 val res = c.onTap(now)
                 ev.attribution = c.lastAttribution.ifEmpty { "logged" }
+                // the controller snapshots its state before every tap, whatever the step kind
+                if (c.canUndo()) autoUndoEventId = ev.id
                 when (res) {
-                    is TickResult.NewStep -> {
-                        beginAutoStep(res.step, now)
-                        if (c.canUndo()) autoUndoEventId = ev.id
-                    }
+                    is TickResult.NewStep -> beginAutoStep(res.step, now)
                     is TickResult.Done -> {
                         lastAttributionText = ev.attribution
                         writeEventsFile()
@@ -788,16 +786,28 @@ object Engine {
         }
     }
 
-    fun undoLastTap(): Boolean {
+    fun undoLastTap(): Boolean = undoLastTapWithReason() == "undone"
+
+    /**
+     * Undoes the last reported (not yet undone) cutout. Returns "undone" on success or a short
+     * reason why it could not be undone (shown in the UI next to the undo button and via adb).
+     *
+     * Manual: allowed any time during the run (the event is simply removed from the tally).
+     * Auto: the controller snapshots its full state before every tap and restores it, so the
+     * trial counters, logs, attribution and queued recovery/repeat steps are rolled back too.
+     * This works for every step kind, but only until the protocol moves on to the next step
+     * (a timed transition discards the snapshot).
+     */
+    fun undoLastTapWithReason(): String {
         val now = SystemClock.elapsedRealtime()
         synchronized(lock) {
-            if (!running) return false
-            val ev = events.lastOrNull { !it.undone } ?: return false
-            if (now - (runStartMono + ev.tMs) > UNDO_WINDOW_MS) return false
-            if (lockedUntilMono - now > LOCKOUT_MS) return false
+            if (!running) return "nothing to undo — no run is active"
+            val ev = events.lastOrNull { !it.undone } ?: return "nothing to undo"
             if (mode == RunMode.AUTO) {
-                val c = autoController ?: return false
-                if (autoUndoEventId != ev.id || !c.canUndo()) return false
+                val c = autoController
+                if (c == null || autoUndoEventId != ev.id || !c.canUndo()) {
+                    return "too late — the auto protocol already moved on to the next step"
+                }
                 ev.undone = true
                 ev.note = "undone by user"
                 ev.attribution = ev.attribution + " [undone]"
@@ -814,7 +824,7 @@ object Engine {
             writeEventsFile()
             writeStateFile(now)
             publishUi(now)
-            return true
+            return "undone"
         }
     }
 
