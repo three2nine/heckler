@@ -18,7 +18,7 @@ import dev.stefan.heckler.engine.Engine
 /**
  * Floating flat-glass cutout button shown over the target audio app while a run is active.
  * Very large touch target, flat opaque body (no gradients), haptic + visual acknowledgement,
- * 2.5 s anti-double-tap lockout ring, drag to move anywhere (the position is saved on drop by
+ * short 350 ms double-tap debounce ring, drag to move anywhere (the position is saved on drop by
  * the service, so it survives runs and app restarts).
  */
 class CutoutOverlayView(

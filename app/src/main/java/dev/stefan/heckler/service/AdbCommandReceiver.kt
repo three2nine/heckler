@@ -58,7 +58,7 @@ class AdbCommandReceiver : BroadcastReceiver() {
                     Engine.requestStop("adb_stop")
                     "stopping"
                 } else "not running"
-                "tap" -> if (Engine.registerTap("adb")) "accepted" else "ignored (not running, stopping, or inside the 2.5 s lockout)"
+                "tap" -> if (Engine.registerTap("adb")) "accepted" else "ignored (not running, stopping, or inside the 350 ms double-tap debounce)"
                 "undo" -> if (Engine.undoLastTap()) "undone" else "nothing to undo"
                 "capture_stop" -> {
                     Control.disableCapture(ctx)

@@ -15,7 +15,10 @@ data class AppSettings(
     val reduceEffects: Boolean = false,
     /** Last dragged position of the floating overlay cutout button (screen px, -1 = default lower-left). */
     val overlayX: Int = -1,
-    val overlayY: Int = -1
+    val overlayY: Int = -1,
+    /** Last dragged position of the in-app floating cutout button on the run screen (root-box px, -1 = default lower-left). */
+    val appButtonX: Int = -1,
+    val appButtonY: Int = -1
 )
 
 fun defaultManualConfigs(): Map<String, ManualModuleConfig> = mapOf(
@@ -147,6 +150,8 @@ object SettingsStore {
         o.put("reduceEffects", s.reduceEffects)
         o.put("overlayX", s.overlayX)
         o.put("overlayY", s.overlayY)
+        o.put("appButtonX", s.appButtonX)
+        o.put("appButtonY", s.appButtonY)
         return o
     }
 
@@ -224,7 +229,9 @@ object SettingsStore {
             listening = listening,
             reduceEffects = o.optBoolean("reduceEffects", defaults.reduceEffects),
             overlayX = o.optInt("overlayX", -1),
-            overlayY = o.optInt("overlayY", -1)
+            overlayY = o.optInt("overlayY", -1),
+            appButtonX = o.optInt("appButtonX", -1),
+            appButtonY = o.optInt("appButtonY", -1)
         )
     }
 }

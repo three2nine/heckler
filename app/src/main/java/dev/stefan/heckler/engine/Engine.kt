@@ -72,7 +72,7 @@ object Engine {
     private const val TAG = "heckler"
     private const val RING_SIZE = 25
     private const val SNAPSHOT_AFTER_MS = 5000L
-    const val LOCKOUT_MS = 2500L
+    const val LOCKOUT_MS = 350L
     private const val UNDO_WINDOW_MS = 12000L
 
     private lateinit var appCtx: Context
@@ -692,7 +692,7 @@ object Engine {
     // Cut-out events
     // ---------------------------------------------------------------------------------------
 
-    /** Registers a cutout tap. Returns false when not running or still in the 2.5 s lockout. */
+    /** Registers a cutout tap. Returns false when not running/stopping or still inside the 350 ms double-tap debounce. */
     fun registerTap(source: String): Boolean {
         val now = SystemClock.elapsedRealtime()
         synchronized(lock) {

@@ -11,6 +11,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,9 +22,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -46,17 +51,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.stefan.heckler.engine.Engine
 import dev.stefan.heckler.engine.EventRecord
+import dev.stefan.heckler.engine.SettingsStore
 import dev.stefan.heckler.engine.Stressors
 import dev.stefan.heckler.engine.TelemetrySample
 import dev.stefan.heckler.engine.UiState
@@ -89,7 +101,11 @@ fun RunScreen(
 ) {
     val ctx = LocalContext.current
     val active = Stressors.ALL.filter { (ui.intensities[it] ?: 0f) > 0.5f || (ui.targets[it] ?: 0f) > 0.5f }
-    Box(Modifier.fillMaxSize()) {
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    val density = LocalDensity.current
+    val topInsetPx = WindowInsets.statusBars.getTop(density)
+    val bottomInsetPx = WindowInsets.navigationBars.getBottom(density)
+    Box(Modifier.fillMaxSize().onSizeChanged { containerSize = it }) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding().padding(horizontal = 18.dp)
     ) {
@@ -265,19 +281,108 @@ fun RunScreen(
         Spacer(Modifier.height(200.dp))
     }
         if (ui.running) {
-            // floating cutout button: pinned lower-left so the rest of the run screen scrolls freely
-            FloatingCutoutButton(
-                ui,
-                Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start = 14.dp, bottom = 14.dp)
-            )
+            // floating cutout button: starts lower-left, can be dragged anywhere on this screen; the
+            // dropped position is saved in settings and restored on the next run / after app restarts
+            DraggableFloatingCutout(ui, containerSize, topInsetPx, bottomInsetPx)
         }
     }
 }
 
+class CutoutAckState {
+    var loggedAt by mutableLongStateOf(0L)
+    var lastOk by mutableStateOf(true)
+}
+
+/**
+ * In-app floating cutout button. One gesture detector separates tap from drag: a tap (finger stays
+ * within touch slop) logs a cutout and gives haptic + visual acknowledgement; a drag (finger moves
+ * past touch slop) moves the button freely and never logs a cutout. The dropped position is saved
+ * in settings (appButtonX/Y in root-box pixels) and restored on the next run and after app restarts.
+ */
 @Composable
-private fun FloatingCutoutButton(ui: UiState, modifier: Modifier = Modifier) {
+private fun DraggableFloatingCutout(ui: UiState, containerSize: IntSize, topInsetPx: Int, bottomInsetPx: Int) {
+    val density = LocalDensity.current
+    val ctx = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val sizePx = with(density) { 124.dp.roundToPx() }
+    val edge = with(density) { 6.dp.roundToPx() }.toFloat()
+    val restEdge = with(density) { 14.dp.roundToPx() }.toFloat()
+    if (containerSize.width == 0 || containerSize.height == 0) return
+    val minX = edge
+    val minY = topInsetPx + edge
+    val maxX = (containerSize.width - sizePx - edge).coerceAtLeast(minX)
+    val maxY = (containerSize.height - sizePx - bottomInsetPx - restEdge).coerceAtLeast(minY)
+    fun clamp(p: Offset): Offset = Offset(p.x.coerceIn(minX, maxX), p.y.coerceIn(minY, maxY))
+    val saved = remember { SettingsStore.current }
+    val initial = remember(containerSize, maxX, maxY) {
+        if (saved.appButtonX >= 0 && saved.appButtonY >= 0) clamp(Offset(saved.appButtonX.toFloat(), saved.appButtonY.toFloat()))
+        else clamp(Offset(minX, maxY)) // default: lower-left, above the navigation bar
+    }
+    var dragOffset by remember { mutableStateOf<Offset?>(null) }
+    val ack = remember { CutoutAckState() }
+    val pos = clamp(dragOffset ?: initial)
+
+    fun current(): Offset = clamp(dragOffset ?: initial)
+    fun persist() {
+        val p = current()
+        dragOffset = p
+        SettingsStore.update { it.copy(appButtonX = p.x.roundToInt(), appButtonY = p.y.roundToInt()) }
+    }
+    fun logTap() {
+        val ok = Engine.registerTap("in_app")
+        ack.lastOk = ok
+        if (ok) {
+            ack.loggedAt = SystemClock.elapsedRealtime()
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            try {
+                ctx.getSystemService(android.os.Vibrator::class.java)?.vibrate(
+                    android.os.VibrationEffect.createOneShot(30, android.os.VibrationEffect.DEFAULT_AMPLITUDE)
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    Box(
+        Modifier
+            .offset { IntOffset(pos.x.roundToInt(), pos.y.roundToInt()) }
+            .size(124.dp)
+            .pointerInput(containerSize, sizePx, minX, maxX, minY, maxY) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var dragging = false
+                    var travel = Offset.Zero
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        val delta = change.positionChange()
+                        travel += delta
+                        if (!dragging && travel.getDistance() > viewConfiguration.touchSlop) {
+                            dragging = true
+                        }
+                        if (dragging) {
+                            // consume so nothing behind moves while the button is being dragged
+                            change.consume()
+                            dragOffset = clamp(current() + delta)
+                        }
+                    }
+                    // a tap only when the finger never passed the drag threshold
+                    if (dragging) persist() else logTap()
+                }
+            }
+    ) {
+        FloatingCutoutButton(ui, ack, Modifier.fillMaxSize())
+    }
+}
+
+@Composable
+private fun FloatingCutoutButton(ui: UiState, ack: CutoutAckState, modifier: Modifier = Modifier) {
     val count = ui.events.count { !it.undone }
-    Box(modifier.size(124.dp), contentAlignment = Alignment.Center) {
+    Box(modifier, contentAlignment = Alignment.Center) {
         // soft contact halo under the glass button
         Canvas(Modifier.fillMaxSize()) {
             drawCircle(
@@ -286,7 +391,7 @@ private fun FloatingCutoutButton(ui: UiState, modifier: Modifier = Modifier) {
                 center = Offset(size.width / 2f, size.height / 2f + 5.dp.toPx())
             )
         }
-        BigCutoutButton(ui, Modifier.fillMaxSize(), dense = true)
+        BigCutoutButton(ui, modifier = Modifier.fillMaxSize(), dense = true, ack = ack)
         if (count > 0) {
             Box(
                 Modifier.align(Alignment.TopEnd).size(32.dp).clip(CircleShape)
@@ -302,12 +407,9 @@ private fun FloatingCutoutButton(ui: UiState, modifier: Modifier = Modifier) {
 
 fun formatEventTime(tMs: Long): String = "${formatElapsed((tMs / 1000).toInt())}.${(tMs % 1000) / 100}"
 
+/** Visual only — gesture handling lives in the caller (DraggableFloatingCutout). */
 @Composable
-fun BigCutoutButton(ui: UiState, modifier: Modifier = Modifier, dense: Boolean = false) {
-    val haptic = LocalHapticFeedback.current
-    val ctx = LocalContext.current
-    var loggedAt by remember { mutableLongStateOf(0L) }
-    var lastOk by remember { mutableStateOf(true) }
+fun BigCutoutButton(ui: UiState, modifier: Modifier = Modifier, dense: Boolean = false, ack: CutoutAckState = remember { CutoutAckState() }) {
     val now = SystemClock.elapsedRealtime()
     val lockRemain = (ui.lockedUntilMono - now).coerceAtLeast(0L)
     val lockFrac = (lockRemain / Engine.LOCKOUT_MS.toFloat()).coerceIn(0f, 1f)
@@ -315,23 +417,9 @@ fun BigCutoutButton(ui: UiState, modifier: Modifier = Modifier, dense: Boolean =
         initialValue = 0.35f, targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(1700), RepeatMode.Reverse), label = "pulse"
     )
-    val showLogged = now - loggedAt in 0..1300 && lastOk
-    Box(
-        modifier.clip(CircleShape).clickable {
-            val ok = Engine.registerTap("in_app")
-            lastOk = ok
-            if (ok) {
-                loggedAt = SystemClock.elapsedRealtime()
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                try {
-                    val v = ctx.getSystemService(android.os.Vibrator::class.java)
-                    v?.vibrate(android.os.VibrationEffect.createOneShot(30, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
-                } catch (_: Exception) {
-                }
-            }
-        },
-        contentAlignment = Alignment.Center
-    ) {
+    // brief acknowledgement; a new tap is accepted again after the short debounce (LOCKOUT_MS)
+    val showLogged = now - ack.loggedAt in 0..900 && ack.lastOk
+    Box(modifier.clip(CircleShape), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val w = size.width
             val r = w / 2f - 3.dp.toPx()
@@ -355,7 +443,7 @@ fun BigCutoutButton(ui: UiState, modifier: Modifier = Modifier, dense: Boolean =
                 size = Size(r * 1.64f, r * 1.64f),
                 style = Stroke(2.2.dp.toPx(), cap = StrokeCap.Round)
             )
-            // lockout ring
+            // short debounce ring (only visible if a tap is rejected right after another one)
             if (lockRemain > 0 && !showLogged) {
                 val ringR = r - 1.dp.toPx()
                 drawCircle(color = Color.White.copy(alpha = 0.16f), radius = ringR, center = c, style = Stroke(3.dp.toPx()))
@@ -376,7 +464,6 @@ fun BigCutoutButton(ui: UiState, modifier: Modifier = Modifier, dense: Boolean =
             Text(
                 when {
                     showLogged -> "cutout saved"
-                    lockRemain > 0 -> "wait ${(lockRemain + 999) / 1000} s"
                     ui.phaseKind == "ramp_down" -> "ramp-down"
                     else -> if (dense) "tap on audio cut" else "tap when audio cuts"
                 },

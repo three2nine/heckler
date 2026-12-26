@@ -88,12 +88,12 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                GlassButton("reset overlay position", compact = true) {
-                    SettingsStore.update { it.copy(overlayX = -1, overlayY = -1) }
+                GlassButton("reset cutout positions", compact = true) {
+                    SettingsStore.update { it.copy(overlayX = -1, overlayY = -1, appButtonX = -1, appButtonY = -1) }
                 }
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    "the floating cutout button can be dragged anywhere over other apps; its position is remembered across runs and app restarts. reset brings it back to the lower-left corner.",
+                    "both floating cutout buttons — the in-app one on the run screen and the overlay one over other apps — can be dragged anywhere; their positions are remembered across runs and app restarts. reset brings both back to the lower-left corner.",
                     color = Hk.InkFaint, fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.weight(1f)
                 )
             }
