@@ -142,6 +142,7 @@ object Engine {
     private val allSamples = ArrayList<TelemetrySample>()
     private var sampleSeq = 0
     private var lastTelemetryMono = 0L
+    private var lastIdleStateWriteMono = 0L
     private var lastSample: TelemetrySample? = null
     private val events = ArrayList<EventRecord>()
     private var eventSeq = 0
@@ -350,6 +351,7 @@ object Engine {
         allSamples.clear(); ring.clear()
         sampleSeq = 0
         lastTelemetryMono = 0L
+        lastIdleStateWriteMono = 0L
         lastSample = null
         safetyOk = true
         safetyText = "safety watchdogs starting"
@@ -401,7 +403,10 @@ object Engine {
     private fun tick() {
         val now = SystemClock.elapsedRealtime()
         synchronized(lock) {
-            if (!running) return
+            if (!running) {
+                idleTelemetryTick(now)
+                return
+            }
             val tMs = (now - runStartMono).coerceAtLeast(0L)
             if (mode == RunMode.AUTO) {
                 val c = autoController ?: return
@@ -449,6 +454,35 @@ object Engine {
                 writeStateFile(now)
             }
             publishUi(now)
+        }
+    }
+
+    /**
+     * Monitor mode: while no run is active, still sample device telemetry at 1 Hz so
+     * heckler-tui (and adb `state`/`snapshot`) show live phone data without a stress test.
+     */
+    private fun idleTelemetryTick(now: Long) {
+        if (lastTelemetryMono != 0L && now - lastTelemetryMono < 1000L) return
+        lastTelemetryMono = now
+        try {
+            val collector = telemetryCollector ?: TelemetryCollector(appCtx).also { telemetryCollector = it }
+            val base = collector.sample(sampleSeq++, 0L, emptyMap(), captureStateText, gapActive, currentDbfs)
+            lastSample = base.copy(
+                gpuGl = false,
+                workers = 0,
+                ioWriteMb = 0f,
+                ioReadMb = 0f,
+                netBytes = 0L,
+                netErrors = 0,
+                notifPosted = 0
+            )
+            // keep state.json reasonably fresh in monitor mode without writing it every second
+            if (now - lastIdleStateWriteMono >= 5000L) {
+                lastIdleStateWriteMono = now
+                writeStateFile(now)
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "idle telemetry sample failed", t)
         }
     }
 

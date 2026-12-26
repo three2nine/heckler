@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "1.5.0"
+TUI_VERSION = "1.5.1"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -1045,13 +1045,17 @@ class LiveState(DemoState):
 
         run_id = st.get("runId") or "—"
         if run_id != self._last_run_id:
-            self._last_run_id = run_id if run_id != "—" else None
-            self._reset_run()
-            self._prev_title = ""
-            self._prev_running = False
-            self.log = []
+            self._last_run_id = run_id
             if run_id != "—":
+                self._reset_run()
+                self._prev_title = ""
+                self._prev_running = False
+                self.log = []
                 self.log.append(LogEntry(0.0, "INFO", "host", f"connected to heckler-agent · run {run_id}"))
+            elif not self.log:
+                self.log.append(LogEntry(
+                    0.0, "INFO", "host",
+                    f"connected to heckler-agent {st.get('version') or '?'} · monitor mode (no active run · telemetry 1 Hz)"))
         self.run_id = run_id
         self.mode = st.get("mode") or ""
         self.running = bool(st.get("running"))
@@ -1901,9 +1905,9 @@ def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
         hold = demo.step.hold
         dwell = min(demo.step_elapsed, hold)
         timing = f"dwell {dwell:.0f}/{hold:.0f} s"
-    elif demo.is_live and not demo.finished:
-        phase = "idle — waiting for start (a auto / m manual)"
-        timing = "no active run"
+    elif demo.is_live:
+        phase = "monitor — no active run (a auto / m manual)"
+        timing = ("last: " + demo.finish_reason) if (demo.finished and demo.finish_reason) else "idle"
     else:
         phase = "session complete"
         timing = demo.finish_reason or "stopped"
@@ -2017,9 +2021,9 @@ def build_header_wide(demo: DemoState, width: int, frozen: bool) -> list[list[Se
         hold = demo.step.hold
         dwell = min(demo.step_elapsed, hold)
         timing = f"dwell {dwell:.0f}/{hold:.0f} s"
-    elif demo.is_live and not demo.finished:
-        phase = "idle — waiting for start (a auto / m manual)"
-        timing = "no active run"
+    elif demo.is_live:
+        phase = "monitor — no active run (a auto / m manual)"
+        timing = ("last: " + demo.finish_reason) if (demo.finished and demo.finish_reason) else "idle"
     else:
         phase = "session complete"
         timing = demo.finish_reason or "stopped"
@@ -2118,6 +2122,10 @@ def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     ]
     out.extend(chart_table(rows, inner_w))
     out.append([])
+    if demo.is_live and not demo.running and not demo.thresholds:
+        out.append([Seg(" MONITOR MODE", "title"),
+                    Seg("  no active stress run — device telemetry only · press a (auto) or m (manual) to start a test", "dim")])
+        return out
     # thresholds
     out.append([Seg(f" {I_SLIDER} THRESHOLDS", "title"), Seg("  levels 30-100% · confirm 2 · cells = hits/trials", "dim")])
     hdr = [Seg(f"{'stressor':<9}", "dim")]
