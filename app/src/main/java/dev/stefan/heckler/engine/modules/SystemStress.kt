@@ -43,6 +43,7 @@ class SystemStressModule : StressModule {
     @Volatile private var statusText: String = "idle"
     @Volatile private var notifBlocked: Boolean = false
     @Volatile private var opsBreakdown: String = ""
+    @Volatile private var workerRunning: Boolean = false
     private var thread: Thread? = null
 
     override val notifPosted: Int get() = posted
@@ -71,6 +72,7 @@ class SystemStressModule : StressModule {
     override fun apply(level: Float) {
         this.level = level.coerceIn(0f, 100f)
         if (this.level > 0.5f && thread == null) {
+            workerRunning = true
             val t = Thread(::loop, "heckler-system")
             t.isDaemon = true
             t.start()
@@ -85,6 +87,7 @@ class SystemStressModule : StressModule {
 
     override fun stop() {
         level = 0f
+        workerRunning = false
         val t = thread
         thread = null
         if (t != null) runCatching { t.join(1200) }
@@ -127,7 +130,7 @@ class SystemStressModule : StressModule {
         var errors = 0
         val component = ComponentName(c, HecklerJobService::class.java)
         try {
-            while (true) {
+            while (workerRunning) {
                 val lvl = level
                 if (lvl <= 0.5f) {
                     statusText = "idle"

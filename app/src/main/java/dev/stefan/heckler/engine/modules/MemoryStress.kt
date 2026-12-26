@@ -39,6 +39,7 @@ class MemoryStressModule : StressModule {
     @Volatile private var helperConnected: Boolean = false
     @Volatile private var blocked: String? = null
     @Volatile private var lastSentHelperTarget: Int = -1
+    @Volatile private var workerRunning: Boolean = false
 
     private var thread: Thread? = null
     private var mainAlloc: MemAllocator? = null
@@ -103,6 +104,7 @@ class MemoryStressModule : StressModule {
             // leave headroom in the app process for the UI, telemetry and report generation
             mainCapMb = (totalMax - 96).coerceAtLeast(48)
             helperCapMb = (totalMax - 88).coerceAtLeast(48)
+            workerRunning = true
             val t = Thread(::controlLoop, "heckler-mem")
             t.isDaemon = true
             t.start()
@@ -129,6 +131,7 @@ class MemoryStressModule : StressModule {
 
     override fun stop() {
         level = 0f
+        workerRunning = false
         val t = thread
         thread = null
         if (t != null) runCatching { t.join(1500) }
@@ -178,7 +181,7 @@ class MemoryStressModule : StressModule {
     private var capacityMb = 0
 
     private fun controlLoop() {
-        while (true) {
+        while (workerRunning) {
             val lvl = level
             if (lvl <= 0.5f) {
                 if (baseValid || targetMb > 0) {

@@ -274,10 +274,10 @@ object Engine {
     ): Boolean {
         synchronized(lock) {
             if (running) return false
-            val now = prepareRun(RunMode.AUTO)
             val seed = if (cfg.seed != 0L) cfg.seed else (System.currentTimeMillis() and 0x7FFFFFFFL)
             val eff = cfg.copy(seed = seed, enabledStressors = cfg.enabledStressors.filter { Stressors.isValid(it) }.distinct())
             if (eff.enabledStressors.isEmpty()) return false
+            val now = prepareRun(RunMode.AUTO)
             this.autoCfg = cfg.copy(seed = seed)
             this.effectiveAutoCfg = eff
             this.autoOptions = options
@@ -514,6 +514,9 @@ object Engine {
         s.batteryTempC?.let {
             if (it > safety.maxBatteryTempC) viol.add("battery temperature ${"%.1f".format(it)}°C above limit ${cleanNumber(safety.maxBatteryTempC)}°C")
         }
+        s.thermalZoneMaxC?.let {
+            if (it > safety.maxThermalZoneC) viol.add("thermal zone ${"%.1f".format(it)}°C above limit ${cleanNumber(safety.maxThermalZoneC)}°C")
+        }
         if (s.thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
             viol.add("thermal status ${thermalLabel(s.thermalStatus)}")
         }
@@ -535,7 +538,7 @@ object Engine {
             requestStopLocked("safety: $reason", 0.8f, now)
         } else {
             safetyOk = true
-            safetyText = "watchdogs active · battery temp limit ${cleanNumber(safety.maxBatteryTempC)}°C · memory floor ${safety.minMemAvailableMb} MB · storage reserve ${safety.minFreeStorageMb} MB"
+            safetyText = "watchdogs active · battery temp limit ${cleanNumber(safety.maxBatteryTempC)}°C · soc zone limit ${cleanNumber(safety.maxThermalZoneC)}°C · memory floor ${safety.minMemAvailableMb} MB · storage reserve ${safety.minFreeStorageMb} MB"
         }
     }
 
@@ -1273,7 +1276,7 @@ object Engine {
                 if (projection == null) {
                     captureStateText = "unavailable: screen/audio capture consent missing"
                     captureListening = false
-                    if (running) publishUi(now)
+                    publishUi(now)
                     writeStateFile(now)
                     return false
                 }
@@ -1337,7 +1340,7 @@ object Engine {
                 captureStateText = "unavailable: ${e.javaClass.simpleName}: ${e.message ?: ""}"
                 captureListening = false
                 Log.e(TAG, "capture start failed", e)
-                if (running) publishUi(now)
+                publishUi(now)
                 writeStateFile(now)
                 return false
             }

@@ -245,6 +245,9 @@ fun SettingsScreen(
             SliderRow("battery temperature limit", "${"%.1f".format(settings.safety.maxBatteryTempC)}°C", settings.safety.maxBatteryTempC, 36f..48f, steps = 23) { v ->
                 SettingsStore.update { it.copy(safety = it.safety.copy(maxBatteryTempC = (v * 2f).roundToInt() / 2f)) }
             }
+            SliderRow("soc thermal zone limit", "${cleanNumber(settings.safety.maxThermalZoneC)}°C", settings.safety.maxThermalZoneC, 60f..100f, steps = 39) { v ->
+                SettingsStore.update { it.copy(safety = it.safety.copy(maxThermalZoneC = v.roundToInt().toFloat())) }
+            }
             SliderRow("minimum battery", "${settings.safety.minBatteryPct}%", settings.safety.minBatteryPct.toFloat(), 5f..40f, steps = 34) { v ->
                 SettingsStore.update { it.copy(safety = it.safety.copy(minBatteryPct = v.roundToInt())) }
             }
@@ -255,7 +258,7 @@ fun SettingsScreen(
                 SettingsStore.update { it.copy(safety = it.safety.copy(minMemAvailableMb = (v / 50f).roundToInt() * 50)) }
             }
             Text(
-                "also monitored: android thermal status (severe or worse) and free storage while the storage module is active. charging raises battery temperature — unplug for temperature-sensitive tests.",
+                "also monitored: soc thermal zone max temperature (the lead thermal sensor under load), android thermal status (severe or worse) and free storage while the storage module is active. charging raises battery temperature — unplug for temperature-sensitive tests.",
                 color = Hk.InkFaint, fontSize = 11.5.sp, lineHeight = 16.sp
             )
         }
@@ -328,7 +331,7 @@ fun SettingsScreen(
         Spacer(Modifier.height(12.dp))
         SectionTitle("about")
         GlassCard(contentPadding = PaddingValues(16.dp)) {
-            Text("heckler 1.0.0", color = Hk.Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text("heckler ${dev.stefan.heckler.BuildConfig.VERSION_NAME}", color = Hk.Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             Text(
                 "package dev.stefan.heckler · minSdk 29 (Android 10) · targetSdk 35 · kotlin + jetpack compose + material3 · non-root · standalone, universal audio cutout stress companion. optional extras (overlay button, audio capture, hardware trigger, adb control) are marked as such.",
                 color = Hk.InkDim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 4.dp)

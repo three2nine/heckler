@@ -20,7 +20,7 @@ class NetworkStressModule : StressModule {
 
     private var urls: List<String> = emptyList()
     @Volatile private var level: Float = 0f
-    @Volatile private var quit = false
+    @Volatile private var runToken: Any? = null
     private val bytes = AtomicLong(0)
     private val errors = AtomicInteger(0)
     private val requests = AtomicInteger(0)
@@ -47,9 +47,10 @@ class NetworkStressModule : StressModule {
     override fun apply(level: Float) {
         this.level = level.coerceIn(0f, 100f)
         if (this.level > 0.5f && workers.isEmpty()) {
-            quit = false
+            val token = Any()
+            runToken = token
             workers = (0 until 4).map { idx ->
-                Thread({ worker(idx) }, "heckler-net-$idx").also { it.isDaemon = true; it.start() }
+                Thread({ worker(idx, token) }, "heckler-net-$idx").also { it.isDaemon = true; it.start() }
             }
         }
     }
@@ -61,15 +62,15 @@ class NetworkStressModule : StressModule {
 
     override fun stop() {
         level = 0f
-        quit = true
+        runToken = null
         val old = workers
         workers = emptyList()
         old.forEach { runCatching { it.join(1500) } }
     }
 
-    private fun worker(index: Int) {
+    private fun worker(index: Int, token: Any) {
         var counter = index
-        while (!quit) {
+        while (runToken === token) {
             val lvl = level
             if (lvl <= 0.5f || index >= activeConnections(lvl) || urls.isEmpty()) {
                 LockSupport.parkNanos(25_000_000L)

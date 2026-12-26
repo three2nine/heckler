@@ -275,7 +275,7 @@ class AutoController(val cfg: AutoConfig) {
         val cur = current ?: return TickResult.None
         // snapshot before EVERY tap (baseline/control/recovery/ramp-down taps too) so undo can
         // roll back the log entries, counters and any queued steps of the last reported cutout
-        savedSnap = snapshot()
+        savedSnap = snapshot(now)
         when (cur.kind) {
             StepKind.BASELINE -> {
                 baselineTaps++
@@ -335,6 +335,7 @@ class AutoController(val cfg: AutoConfig) {
     )
 
     private data class TapSnapshot(
+        val savedAt: Long,
         val stage: Stage,
         val screenIdx: Int,
         val stairPos: Int,
@@ -363,7 +364,8 @@ class AutoController(val cfg: AutoConfig) {
         savedSnap = null
     }
 
-    private fun snapshot(): TapSnapshot = TapSnapshot(
+    private fun snapshot(now: Long): TapSnapshot = TapSnapshot(
+        savedAt = now,
         stage = stage,
         screenIdx = screenIdx,
         stairPos = stairPos,
@@ -430,8 +432,12 @@ class AutoController(val cfg: AutoConfig) {
         }
         finished = snap.finished
         current = snap.current
-        currentStart = snap.currentStart
-        currentEnd = snap.currentEnd
+        // shift the restored step window by the time that has passed since the tap was
+        // reported, so the step keeps the remaining hold it had instead of expiring early
+        // (or immediately) and being counted as a short clean trial
+        val shift = (now - snap.savedAt).coerceAtLeast(0L)
+        currentStart = snap.currentStart + shift
+        currentEnd = snap.currentEnd + shift
         lastAttribution = ""
         return if (snap.current != null && !finished) TickResult.NewStep(snap.current) else TickResult.None
     }

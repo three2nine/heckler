@@ -26,6 +26,7 @@ class AudioStressModule : StressModule {
     @Volatile private var level: Float = 0f
     @Volatile private var statusText: String = "idle"
     @Volatile private var focusOps: Int = 0
+    @Volatile private var workerRunning: Boolean = false
     private var thread: Thread? = null
 
     override fun configure(ctx: Context, options: Map<String, String>, auto: AutoOptions, safety: SafetyLimits) {
@@ -38,6 +39,7 @@ class AudioStressModule : StressModule {
     override fun apply(level: Float) {
         this.level = level.coerceIn(0f, 100f)
         if (this.level > 0.5f && thread == null) {
+            workerRunning = true
             val t = Thread(::loop, "heckler-audio")
             t.isDaemon = true
             t.start()
@@ -50,6 +52,7 @@ class AudioStressModule : StressModule {
 
     override fun stop() {
         level = 0f
+        workerRunning = false
         val t = thread
         thread = null
         if (t != null) runCatching { t.join(1500) }
@@ -103,7 +106,7 @@ class AudioStressModule : StressModule {
             .setWillPauseWhenDucked(false)
             .build()
         try {
-            while (true) {
+            while (workerRunning) {
                 val lvl = level
                 if (lvl <= 0.5f) {
                     if (playing) {

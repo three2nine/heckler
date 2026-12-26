@@ -27,6 +27,7 @@ class StorageStressModule : StressModule {
     @Volatile private var writeBytes: Long = 0L
     @Volatile private var readBytes: Long = 0L
     @Volatile private var statusText: String = "idle"
+    @Volatile private var workerRunning: Boolean = false
 
     private var thread: Thread? = null
 
@@ -45,6 +46,7 @@ class StorageStressModule : StressModule {
     override fun apply(level: Float) {
         this.level = level.coerceIn(0f, 100f)
         if (this.level > 0.5f && thread == null) {
+            workerRunning = true
             val t = Thread(::loop, "heckler-storage")
             t.isDaemon = true
             t.start()
@@ -58,6 +60,7 @@ class StorageStressModule : StressModule {
 
     override fun stop() {
         level = 0f
+        workerRunning = false
         val t = thread
         thread = null
         if (t != null) runCatching { t.join(2000) }
@@ -98,7 +101,7 @@ class StorageStressModule : StressModule {
         for (i in chunk.indices step 4096) chunk[i] = (i and 0xFF).toByte()
         for (i in rnd4k.indices step 512) rnd4k[i] = 0x3C
         try {
-            while (true) {
+            while (workerRunning) {
                 val lvl = level
                 if (lvl <= 0.5f) {
                     LockSupport.parkNanos(25_000_000L)

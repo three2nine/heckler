@@ -72,11 +72,19 @@ object ReportWriter {
         File(runDir, "telemetry.csv").writeText(buildTelemetryCsv(a.samples))
         File(runDir, "events.csv").writeText(buildEventsCsv(a.events))
         File(runDir, "thresholds.csv").writeText(buildThresholdsCsv(a))
-        try {
-            writePdf(File(runDir, "report.pdf"), report, a)
+        val pdfOk = try {
+            val tmp = File(runDir, "report.pdf.tmp")
+            writePdf(tmp, report, a)
+            if (!tmp.renameTo(File(runDir, "report.pdf"))) {
+                tmp.copyTo(File(runDir, "report.pdf"), overwrite = true)
+                tmp.delete()
+            }
+            true
         } catch (t: Throwable) {
             Log.e(TAG, "pdf generation failed", t)
+            File(runDir, "report.pdf.tmp").delete()
             File(runDir, "report.pdf").delete()
+            false
         }
         // latest copies in the files root
         for (n in listOf("report.json", "report.txt", "report.pdf", "telemetry.csv", "events.csv", "thresholds.csv")) {
@@ -86,6 +94,9 @@ object ReportWriter {
                     src.copyTo(File(root, n), overwrite = true)
                 } catch (_: Exception) {
                 }
+            } else if (n == "report.pdf" && !pdfOk) {
+                // never leave a stale PDF from an earlier run next to the new report.json
+                File(root, n).delete()
             }
         }
         val files = listOf(
@@ -160,6 +171,7 @@ object ReportWriter {
             c.put("networkUrls", urls)
         }
         c.put("safety", JSONObject().put("enabled", a.safety.enabled).put("maxBatteryTempC", round1(a.safety.maxBatteryTempC))
+            .put("maxThermalZoneC", round1(a.safety.maxThermalZoneC))
             .put("minBatteryPct", a.safety.minBatteryPct).put("minFreeStorageMb", a.safety.minFreeStorageMb)
             .put("minMemAvailableMb", a.safety.minMemAvailableMb))
         c.put("listening", JSONObject().put("preferredButtonMode", a.listening.buttonMode).put("effectiveButtonMode", a.effectiveButtonMode)
@@ -202,6 +214,9 @@ object ReportWriter {
         o.put("config", configJson(ctx, a))
         o.put("safety", JSONObject()
             .put("enabled", a.safety.enabled).put("ok", a.safetyOk).put("statusEnd", a.safetyText)
+            .put("maxBatteryTempC", round1(a.safety.maxBatteryTempC)).put("maxThermalZoneC", round1(a.safety.maxThermalZoneC))
+            .put("minBatteryPct", a.safety.minBatteryPct).put("minFreeStorageMb", a.safety.minFreeStorageMb)
+            .put("minMemAvailableMb", a.safety.minMemAvailableMb)
             .put("violations", JSONArray(a.violations.map { JSONObject().put("tMs", it.tMs).put("reason", it.reason) }))
             .put("trimMemoryEvents", JSONArray(a.trimEvents.map { JSONObject().put("tMs", it.first).put("level", it.second) })))
         o.put("thresholds", JSONArray(a.thresholds.map { thresholdToJson(it) }))
@@ -245,7 +260,7 @@ object ReportWriter {
             .put("telemetryCsv", "runs/${a.runId}/telemetry.csv").put("eventsCsv", "runs/${a.runId}/events.csv").put("thresholdsCsv", "runs/${a.runId}/thresholds.csv"))
         o.put("notes", JSONObject()
             .put("cpuAffinity", a.cpuAffinityNote)
-            .put("uiOverhead", if (a.reduceEffects) "reduce visual effects enabled during this run" else "liquid-glass blur effects active during this run — enable 'reduce visual effects' in settings for cleaner measurements")
+            .put("uiOverhead", if (a.reduceEffects) "reduce visual effects enabled during this run" else "flat theme with no blur or gradient layers (standard card borders); enable 'reduce visual effects' in settings to dim card borders during measurements")
             .put("objectiveDetection", if (a.captureState.startsWith("listening")) "AudioPlaybackCapture active during (parts of) the run; see capture state: ${a.captureState}" else "tap-only detection (capture state: ${a.captureState})")
             .put("gpuModule", "GPU shader load is only active while heckler's run screen (GL surface) is visible; wakelock part is always active while the module is loaded")
             .put("cpuTelemetry", "on builds where /proc/stat is blocked for apps, cpuPct is -1 and the per-core values are scaling_cur_freq ratios (cpuSource=freq_estimate); appCpuPct from /proc/self/stat is always heckler's real process cpu usage"))
@@ -486,7 +501,7 @@ object ReportWriter {
                 }
             }
         }
-        w.bullet("safety: ${if (a.safety.enabled) "on" else "off"} · battery temp ≤ ${cleanNumber(a.safety.maxBatteryTempC)}°C · battery ≥ ${a.safety.minBatteryPct}% · memory floor ${a.safety.minMemAvailableMb} MB · storage reserve ${a.safety.minFreeStorageMb} MB")
+        w.bullet("safety: ${if (a.safety.enabled) "on" else "off"} · battery temp ≤ ${cleanNumber(a.safety.maxBatteryTempC)}°C · soc zone ≤ ${cleanNumber(a.safety.maxThermalZoneC)}°C · battery ≥ ${a.safety.minBatteryPct}% · memory floor ${a.safety.minMemAvailableMb} MB · storage reserve ${a.safety.minFreeStorageMb} MB")
 
         if (a.thresholds.isNotEmpty()) {
             w.gap(8f)
@@ -756,8 +771,8 @@ object ReportWriter {
                     var j = i
                     while (j + 1 < a.samples.size && a.samples[j + 1].thermalStatus >= 2) j++
                     val x1 = left + plotW * (a.samples[i].tMs.toFloat() / durMs)
-                    val x2 = left + plotW * (a.samples[j + 1].tMs.toFloat() / durMs)
-                    c.drawRect(x1, top, x2.coerceAtLeast(x1 + 1.5f), bottom, Paint().apply { color = 0x22F59E0B })
+                    val x2 = left + plotW * (a.samples[minOf(j + 1, a.samples.lastIndex)].tMs.toFloat() / durMs)
+                    c.drawRect(x1, top, maxOf(x2, x1 + 1.5f), bottom, Paint().apply { color = 0x22F59E0B })
                     i = j + 1
                 } else i++
             }

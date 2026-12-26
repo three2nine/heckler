@@ -54,6 +54,7 @@ data class ManualModuleConfig(
 data class SafetyLimits(
     val enabled: Boolean = true,
     val maxBatteryTempC: Float = 42f,
+    val maxThermalZoneC: Float = 80f,
     val minBatteryPct: Int = 15,
     val minFreeStorageMb: Int = 1500,
     val minMemAvailableMb: Int = 450

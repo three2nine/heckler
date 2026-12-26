@@ -137,6 +137,7 @@ object SettingsStore {
             "safety", JSONObject()
                 .put("enabled", s.safety.enabled)
                 .put("maxBatteryTempC", s.safety.maxBatteryTempC.toDouble())
+                .put("maxThermalZoneC", s.safety.maxThermalZoneC.toDouble())
                 .put("minBatteryPct", s.safety.minBatteryPct)
                 .put("minFreeStorageMb", s.safety.minFreeStorageMb)
                 .put("minMemAvailableMb", s.safety.minMemAvailableMb)
@@ -210,6 +211,7 @@ object SettingsStore {
         val safety = SafetyLimits(
             enabled = so?.optBoolean("enabled", ds.enabled) ?: ds.enabled,
             maxBatteryTempC = (so?.optDouble("maxBatteryTempC", ds.maxBatteryTempC.toDouble()) ?: ds.maxBatteryTempC.toDouble()).toFloat().coerceIn(35f, 55f),
+            maxThermalZoneC = (so?.optDouble("maxThermalZoneC", ds.maxThermalZoneC.toDouble()) ?: ds.maxThermalZoneC.toDouble()).toFloat().coerceIn(50f, 110f),
             minBatteryPct = (so?.optInt("minBatteryPct", ds.minBatteryPct) ?: ds.minBatteryPct).coerceIn(5, 50),
             minFreeStorageMb = (so?.optInt("minFreeStorageMb", ds.minFreeStorageMb) ?: ds.minFreeStorageMb).coerceIn(300, 20000),
             minMemAvailableMb = (so?.optInt("minMemAvailableMb", ds.minMemAvailableMb) ?: ds.minMemAvailableMb).coerceIn(150, 3000)
