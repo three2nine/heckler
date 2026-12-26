@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "1.8.2"
+TUI_VERSION = "1.9.0"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -63,6 +63,13 @@ I_KEYB = "\uf11c"
 I_SLIDER = "\uf1de"
 I_FLAG = "\uf024"
 I_CLOCK = "\uf017"
+I_PHONE = "\uf3cd"
+I_MUSIC = "\uf001"
+I_AGENT = "\uf2db"
+I_APPS = "\uf00a"
+I_WIFI = "\uf1eb"
+I_SIGNAL = "\uf012"
+I_NO = "\uf00d"
 # Terminal key auto-repeat arrives as a tight stream of identical characters. We accept the
 # first press and ignore further presses that follow the previous one faster than this gap,
 # until the key has been released long enough for the next press to count as deliberate.
@@ -275,6 +282,21 @@ class DemoState:
         self.churn_info = ""
         self.capture_label = "listening"
         self.capture_ok = True
+        # mini-dashboard (wide header row 3)
+        self.phone_connected = True
+        self.agent_running = True
+        self.screen_on = True
+        self.keyguard_locked = False
+        self.wifi_active = False
+        self.mobile_active = False
+        self.probe_primary = "plugin:nocturne"
+        self.probe_age = 0.99
+        self.probe_metrics = {"playReady": 1, "remainingMs": 985000.0, "crossfadeMs": 20000.0}
+        self.auto_need_s = 669.0
+        self.churn_wanted = True
+        self.churn_worker_active = True
+        self.churn_has_targets = True
+        self.capture_option = True
         self.device = "Galaxy A05s (sim) · Android 14 · 8c · 3.6 GB"
         self.agent = "heckler-agent 1.2.1-draft (mock adb)"
         self.run_id = "20261226-1830-demo"
@@ -766,6 +788,13 @@ class SshAdbBackend:
         except Exception as e:
             return f"error: {e}"
 
+    def phone_connected(self) -> bool:
+        try:
+            out = self._run_adb(["get-state"], timeout=3.0)
+            return out.strip().splitlines()[-1].strip() == "device"
+        except Exception:
+            return False
+
     def agent_pid(self) -> str:
         """Return heckler-agent's pid on the phone, or '' when not running/unreachable."""
         try:
@@ -1182,6 +1211,7 @@ class LivePoller:
         self.lock = threading.Lock()
         self.latest: dict | None = None
         self.latest_error = ""
+        self.link = {"phone": False, "agent": False}
         self.version = 0
         self.thread = threading.Thread(target=self._loop, name="heckler-tui-poll", daemon=True)
 
@@ -1198,12 +1228,23 @@ class LivePoller:
                 with self.lock:
                     self.latest = snap
                     self.latest_error = ""
+                    self.link = {"phone": True, "agent": True}
                     self.version += 1
             except Exception as e:
+                phone = False
+                try:
+                    phone = bool(self.backend.phone_connected())
+                except Exception:
+                    pass
                 with self.lock:
                     self.latest_error = str(e)
+                    self.link = {"phone": phone, "agent": False}
                     self.version += 1
             self.stop_event.wait(self.interval)
+
+    def link_status(self) -> dict:
+        with self.lock:
+            return dict(self.link)
 
     def pop_update(self, applied: int) -> tuple[int, dict | None, str]:
         with self.lock:
@@ -1218,10 +1259,17 @@ class LivePoller:
             with self.lock:
                 self.latest = snap
                 self.latest_error = ""
+                self.link = {"phone": True, "agent": True}
                 self.version += 1
         except Exception as e:
+            phone = False
+            try:
+                phone = bool(self.backend.phone_connected())
+            except Exception:
+                pass
             with self.lock:
                 self.latest_error = str(e)
+                self.link = {"phone": phone, "agent": False}
                 self.version += 1
 
 
@@ -1300,6 +1348,19 @@ class LiveState(DemoState):
         self.probe_buffer_ms: float = 0.0
         self.probe_state: str = ""
         self.probe_labels: dict = {}
+        self.probe_metrics: dict = {}
+        # mini-dashboard state
+        self.phone_connected = False
+        self.agent_running = False
+        self.screen_on = True
+        self.keyguard_locked = False
+        self.wifi_active = False
+        self.mobile_active = False
+        self.auto_need_s = 669.0
+        self.churn_wanted = False
+        self.churn_worker_active = False
+        self.churn_has_targets = False
+        self.capture_option = False
 
     def _reset_run(self) -> None:
         self.events = []
@@ -1359,6 +1420,8 @@ class LiveState(DemoState):
 
     def update_snapshot(self, snapshot: dict) -> None:
         self.connection_error = ""
+        self.phone_connected = True
+        self.agent_running = True
         st = snapshot.get("state") or {}
         evs = snapshot.get("events") or []
 
@@ -1427,6 +1490,10 @@ class LiveState(DemoState):
                 self.storage_free_mb = self._inum(tel.get("storageFreeMb"))
                 self.io_w = self._fnum(tel.get("ioWriteMb"))
                 self.io_r = self._fnum(tel.get("ioReadMb"))
+                self.screen_on = bool(tel.get("screenOn", self.screen_on))
+                self.keyguard_locked = bool(tel.get("keyguardLocked", False))
+                self.wifi_active = bool(tel.get("wifiActive", False))
+                self.mobile_active = bool(tel.get("mobileDataActive", False))
                 self.cpu_hist.append(self.cpu_now)
                 self.mem_hist.append(float(self.mem_now))
                 self.zone_hist.append(self.zone_now)
@@ -1534,6 +1601,7 @@ class LiveState(DemoState):
             self.probe_buffer_ms = 0.0
             self.probe_state = ""
             self.probe_labels = {}
+            self.probe_metrics = {}
             self.beat_hist = []
         else:
             src_names = sorted(probes.keys())
@@ -1565,6 +1633,7 @@ class LiveState(DemoState):
             self.probe_buffer_ms = self._fnum(metrics.get("bufferedAheadMs"))
             self.probe_state = str(labels.get("stateLabel") or metrics.get("state") or "")
             self.probe_labels = labels
+            self.probe_metrics = dict(metrics) if isinstance(metrics, dict) else {}
             if self.probe_age is not None:
                 self.beat_hist.append(self.probe_age)
                 if len(self.beat_hist) > 80:
@@ -2361,6 +2430,100 @@ def pane_wide_sizes(width: int, height: int) -> tuple[int, int, int, int, int, i
     return top_h, middle_h, bottom_h, left_w, right_w, events_h, gaps_h
 
 
+def build_dashboard_row(demo: DemoState, width: int) -> list[Seg]:
+    """Shared runtime state: 1 row mini-dashboard for the wide header."""
+    segs: list[Seg] = [Seg(" ", "default")]
+
+    def add(text: str, style: str) -> None:
+        segs.append(Seg(text, style))
+
+    def sep() -> None:
+        segs.append(Seg("  │  ", "line"))
+
+    live = bool(getattr(demo, "is_live", False))
+    # 1 phone connected
+    phone = bool(getattr(demo, "phone_connected", not live))
+    add(f"{I_PHONE} phone {I_OK if phone else I_NO}", "agent" if phone else "bad")
+    sep()
+    # 2 audio app / plugin alive
+    p_src = str(getattr(demo, "probe_primary", "") or "")
+    p_age = getattr(demo, "probe_age", None)
+    fresh = bool(p_src) and p_age is not None and 0.0 <= float(p_age) <= 3.0
+    app_name = p_src.split(":", 1)[-1] if p_src else "audio app"
+    audio_ok = True if not live else fresh
+    add(f"{I_MUSIC} {app_name[:12]} {I_OK if audio_ok else I_NO}", "plugin" if audio_ok else ("warn" if p_src else "dim"))
+    sep()
+    # 3 agent running
+    agent_ok = bool(getattr(demo, "agent_running", not live))
+    add(f"{I_AGENT} agent {I_OK if agent_ok else I_NO}", "agent" if agent_ok else "bad")
+    sep()
+    # 4 player in play mode
+    m = getattr(demo, "probe_metrics", {}) or {}
+    play_ok = (fresh or not live) and int(m.get("playReady", 0) or 0) == 1
+    add(f"{I_PLAY} play {I_OK if play_ok else I_NO}", "plugin" if play_ok else ("warn" if (fresh or not live) else "dim"))
+    sep()
+    # 5 track remaining enough for an auto test (checked every snapshot, same math as preflight)
+    try:
+        est = float(getattr(demo, "auto_need_s", 669.0) or 669.0)
+    except Exception:
+        est = 669.0
+    try:
+        xfade = float(m.get("crossfadeMs", 0) or 0) / 1000.0
+    except Exception:
+        xfade = 0.0
+    needed = max(est * 1.10, est + 30.0) + xfade + 30.0
+    try:
+        remaining = float(m.get("remainingMs", 0) or 0) / 1000.0
+    except Exception:
+        remaining = 0.0
+    if live and not fresh:
+        add(f"{I_CLOCK} rem —", "dim")
+    else:
+        track_ok = remaining >= needed and remaining > 0
+        add(f"{I_CLOCK} rem {remaining:.0f}s/{needed:.0f}s {I_OK if track_ok else I_NO}", "plugin" if track_ok else "warn")
+    sep()
+    # 6 mode C (app churn) requested + actually workable (screen on + unlocked + targets)
+    wanted = bool(getattr(demo, "churn_wanted", False))
+    has_targets = bool(getattr(demo, "churn_has_targets", True))
+    worker_active = bool(getattr(demo, "churn_worker_active", False))
+    screen_on = bool(getattr(demo, "screen_on", True))
+    locked = bool(getattr(demo, "keyguard_locked", False))
+    if not wanted:
+        add(f"{I_APPS} churn C off", "dim")
+    elif not has_targets:
+        add(f"{I_APPS} churn C {I_WARN} no targets", "warn")
+    elif not screen_on:
+        add(f"{I_APPS} churn C {I_WARN} screen off", "warn")
+    elif locked:
+        add(f"{I_APPS} churn C {I_WARN} locked", "warn")
+    else:
+        cstate = "ON" if worker_active else "ARMED"
+        add(f"{I_APPS} churn C {cstate} {I_OK}", "events")
+    sep()
+    # 7 option O (objective gap capture)
+    cap_ok = bool(getattr(demo, "capture_ok", False))
+    cap_opt = bool(getattr(demo, "capture_option", cap_ok))
+    if cap_opt and cap_ok:
+        add(f"{I_VOL} capture O ready {I_OK}", "capture")
+    elif cap_opt:
+        add(f"{I_VOL} capture O {I_WARN} not ready", "warn")
+    elif cap_ok:
+        add(f"{I_VOL} capture O on {I_OK}", "capture")
+    else:
+        add(f"{I_VOL} capture O off", "dim")
+    sep()
+    # 8/9 network radios
+    wifi = bool(getattr(demo, "wifi_active", False))
+    add(f"{I_WIFI} Wi-Fi {'on' if wifi else 'off'}", "warn" if wifi else "dim")
+    sep()
+    mobile = bool(getattr(demo, "mobile_active", False))
+    add(f"{I_SIGNAL} mobile {'on' if mobile else 'off'}", "warn" if mobile else "dim")
+    sep()
+    # 10 safety
+    add(demo.safety_label, "good" if demo.safety_ok else "bad")
+    return pad_segments(segs, width)
+
+
 def build_header_wide(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
     demo_badge = "LIVE AGENT DATA" if demo.is_live else "DEMO DATA — FICTITIOUS"
     left = f" {I_TERM} heckler-tui {TUI_VERSION}"
@@ -2407,46 +2570,8 @@ def build_header_wide(demo: DemoState, width: int, frozen: bool) -> list[list[Se
         parts.append(("  │  DISCONNECTED", "bad"))
     row2 = pad_segments([Seg(t, s) for t, s in parts], width)
 
-    # row 3: global status only — detailed phone metrics are in the AGENT column, plugin metrics in PLUGIN
-    v3: list[Seg] = [Seg(" ", "default")]
-    if demo.is_live:
-        if demo.connection_error:
-            v3 += [Seg("agent link ERROR ", "bad"), Seg(demo.connection_error[:40], "dim")]
-        else:
-            v3 += [Seg(f"{I_OK} agent link OK", "agent")]
-        v3.append(Seg("  │  ", "line"))
-        probes = getattr(demo, "probes_raw", None) or {}
-        p_src = getattr(demo, "probe_primary", "")
-        p_age = getattr(demo, "probe_age", None)
-        if p_src and p_age is not None:
-            info = probes.get(p_src) or {}
-            last = info.get("last") or {}
-            m = (last.get("metrics") if isinstance(last, dict) else None) or {}
-            if not isinstance(m, dict):
-                m = {}
-            play_ok = int(m.get("playReady", 0) or 0) == 1
-            bg_ok = int(m.get("preflightBackground", 0) or 0) == 1
-            rem = _fmt_probe_metric("remainingMs", m.get("remainingMs", 0))
-            v3 += [Seg(f"{I_HEART} {p_src} {p_age:.1f}s", "plugin" if p_age <= 3 else "warn"),
-                   Seg("  play " + ("OK" if play_ok else "NO"), "good" if play_ok else "bad"),
-                   Seg("  bg " + ("OK" if bg_ok else "NO"), "good" if bg_ok else "bad"),
-                   Seg(f"  rem {rem}", "plugin")]
-        else:
-            v3 += [Seg(f"{I_HEART} plugin —", "plugin")]
-        v3.append(Seg("  │  ", "line"))
-        if demo.capture_ok:
-            v3 += [Seg(f"{I_VOL} OBJECTIVE GAP CAPTURE: ON — listening", "capture")]
-        else:
-            v3 += [Seg(f"{I_WARN} OBJECTIVE GAP CAPTURE: OFF — tap-only", "capture")]
-        v3.append(Seg("  │  ", "line"))
-        v3 += [Seg(demo.safety_label, "good" if demo.safety_ok else "bad")]
-    else:
-        v3 += [Seg(f"{I_WARN} demo mode", "warn"),
-               Seg("  │  ", "line"), Seg("target audio " + ("SILENT" if demo.audio_is_stopped else "playing"), "dim"),
-               Seg("  │  ", "line"),
-               Seg("OBJECTIVE GAP CAPTURE: ON — listening" if demo.capture_ok else "OBJECTIVE GAP CAPTURE: OFF — tap-only", "capture"),
-               Seg("  │  ", "line"), Seg(demo.safety_label, "good")]
-    row3 = pad_segments(v3, width)
+    # row 3: mini-dashboard (shared runtime state, network radios, C/O options)
+    row3 = build_dashboard_row(demo, width)
     return [row1, row2, row3]
 
 
@@ -3161,11 +3286,16 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
             for lvl, src, txt in startup_msgs:
                 state.add_log(lvl, src, txt)
             poller = LivePoller(backend)
+            if state.connection_error == "":
+                poller.link = {"phone": True, "agent": True}
+            else:
+                poller.link = {"phone": backend.phone_connected(), "agent": False}
             poller.start()
             app = AppState(state, backend=backend)
             app.auto_args = auto_args or []
             app.auto_profile = auto_profile or {}
             app.configure_churn(backend, churn_config or {})
+            state.auto_need_s = app._estimate_auto_seconds()
         else:
             app = AppState(demo)
         if start_key_test:
@@ -3187,6 +3317,9 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
                         app.demo.update_snapshot(snap)
                     elif err:
                         app.demo.connection_error = err
+                _link = poller.link_status()
+                app.demo.phone_connected = bool(_link.get("phone", False))
+                app.demo.agent_running = bool(_link.get("agent", False))
             for lvl, src, txt in app.pop_churn_events():
                 app.demo.add_log(lvl, src, txt)
                 app.set_msg(f"{src}: {txt}")
@@ -3196,6 +3329,13 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
                 app.sync_capture(run_now, prev_run_active)
                 app.sync_keep_awake(app.keep_awake_wanted())
                 prev_run_active = run_now
+                if app.demo.running:
+                    app.demo.churn_wanted = app.churn_effective()
+                else:
+                    app.demo.churn_wanted = bool(app.churn_monitor and app.run_churn_override is not False)
+                app.demo.churn_worker_active = bool(app.churn_worker is not None and app.churn_worker.active)
+                app.demo.churn_has_targets = bool(app.churn_worker is not None and len(app.churn_worker.targets) > 0)
+                app.demo.capture_option = bool(app.capture_monitor or app.capture_run_override)
             if not app.frozen and not app.demo.is_live:
                 app.demo.advance(dt)
 
@@ -3656,6 +3796,7 @@ class AppState:
             except Exception as e:
                 res = f"error: {e}"
                 self.demo.connection_error = str(e)
+                self.capture_run_override = None
                 if with_capture and not self.capture_monitor:
                     try:
                         backend.capture_off()

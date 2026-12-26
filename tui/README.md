@@ -193,9 +193,16 @@ the panel; no cutouts are logged while it is open.
 
 Wide layout at 220x70 (>= 190x60):
 
-- header 3 rows: identity / run+phase / global status; row 3 highlights
-  **OBJECTIVE GAP CAPTURE: ON — listening** or **OFF — tap-only** in the
-  dedicated capture colour (dragonPink)
+- header 3 rows: identity / run+phase / **mini-dashboard** (Nerd Font icons,
+  updated every snapshot):
+  - phone connected, audio app (plugin) alive, agent app running
+  - audio player in play mode, track remaining ≥ auto-test requirement
+    (`rem Xs/Ys`, same math as preflight; checked continuously)
+  - mode C (app churn): off / ON / ARMED, or warning when screen off, locked
+    or no targets; also active during a test started with app churn (`A`/`C`)
+  - option O (objective gap capture): off / not ready / ready (pink)
+  - Wi-Fi on/off and mobile data on/off (yellow when active)
+  - safety status
 - STATUS event stream 220x7 full width (white border)
 - two side-by-side telemetry boxes 110x35 each:
   - **AGENT**: a full-width capture banner at the top (pink ON / dark-pink
@@ -212,7 +219,8 @@ Wide layout at 220x70 (>= 190x60):
 
 Colour coding is by logical function across windows, not by decorative window
 frames (all box borders stay neutral; focused box is white):
-- **capture (dragonPink)**: header gap-capture status, AGENT capture banner and
+- **capture (dragonPink)**: header gap-capture status/dashboard `capture O`,
+  AGENT capture banner and
   OBJECTIVE GAPS section/gap rows, CONTROL capture status, `o` key, capture log
   lines (GAP ACTIVE banner turns red as an alarm)
 - **events (dragonOrange)**: header cutout count, EVENTS header/cutout rows,

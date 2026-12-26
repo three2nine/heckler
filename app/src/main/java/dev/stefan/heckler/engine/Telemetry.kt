@@ -1,7 +1,12 @@
 package dev.stefan.heckler.engine
 
 import android.app.ActivityManager
+import android.app.KeyguardManager
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
+import android.provider.Settings
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioDeviceInfo
@@ -20,6 +25,9 @@ class TelemetryCollector(private val ctx: Context) {
     private val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val powerManager = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
     private val batteryManager = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+    private val keyguardManager = ctx.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+    private val connectivityManager = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val wifiManager = ctx.getSystemService(Context.WIFI_SERVICE) as WifiManager
 
     private var prevCpuTotal: LongArray? = null
     private var prevCpuIdle: LongArray? = null
@@ -156,6 +164,32 @@ class TelemetryCollector(private val ctx: Context) {
         } catch (_: Exception) {
             true
         }
+        val keyguardLocked = try {
+            keyguardManager.isKeyguardLocked
+        } catch (_: Exception) {
+            false
+        }
+        var wifiConnected = false
+        var mobileConnected = false
+        try {
+            for (n in connectivityManager.allNetworks) {
+                val caps = connectivityManager.getNetworkCapabilities(n) ?: continue
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) wifiConnected = true
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) mobileConnected = true
+            }
+        } catch (_: Exception) {
+        }
+        val wifiActive = try {
+            wifiManager.isWifiEnabled || wifiConnected
+        } catch (_: Exception) {
+            wifiConnected
+        }
+        val mobileDataActive = try {
+            Settings.Global.getInt(ctx.contentResolver, "mobile_data", 0) != 0 || mobileConnected
+        } catch (_: Exception) {
+            mobileConnected
+        }
 
         return TelemetrySample(
             seq = seq,
@@ -185,6 +219,9 @@ class TelemetryCollector(private val ctx: Context) {
             volumeMusic = volume,
             volumeMax = volumeMax,
             screenOn = screenOn,
+            keyguardLocked = keyguardLocked,
+            wifiActive = wifiActive,
+            mobileDataActive = mobileDataActive,
             dbfs = dbfs,
             audioGap = audioGap,
             captureState = captureState,

@@ -121,6 +121,9 @@ data class TelemetrySample(
     val volumeMusic: Int,
     val volumeMax: Int,
     val screenOn: Boolean,
+    val keyguardLocked: Boolean,
+    val wifiActive: Boolean,
+    val mobileDataActive: Boolean,
     val dbfs: Float?,
     val audioGap: Boolean,
     val captureState: String,
@@ -162,6 +165,9 @@ data class TelemetrySample(
         o.put("volumeMusic", volumeMusic)
         o.put("volumeMax", volumeMax)
         o.put("screenOn", screenOn)
+        o.put("keyguardLocked", keyguardLocked)
+        o.put("wifiActive", wifiActive)
+        o.put("mobileDataActive", mobileDataActive)
         o.put("dbfs", dbfs?.let { round1(it) } ?: JSONObject.NULL)
         o.put("audioGap", audioGap)
         o.put("captureState", captureState)
@@ -207,6 +213,9 @@ data class TelemetrySample(
             volumeMusic = o.optInt("volumeMusic"),
             volumeMax = o.optInt("volumeMax"),
             screenOn = o.optBoolean("screenOn"),
+            keyguardLocked = o.optBoolean("keyguardLocked"),
+            wifiActive = o.optBoolean("wifiActive"),
+            mobileDataActive = o.optBoolean("mobileDataActive"),
             dbfs = o.optDoubleOrNull("dbfs")?.toFloat(),
             audioGap = o.optBoolean("audioGap"),
             captureState = o.optString("captureState"),
