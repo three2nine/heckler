@@ -195,7 +195,10 @@ Wide layout at 220x70 (>= 190x60):
 
 - header 3 rows: identity / run+phase / compact global status (agent link,
   plugin summary, capture ON/OFF, safety)
-- STATUS event stream 220x7 full width
+- STATUS event stream 220x7 full width with a large three-row digital wall clock
+  (HH:MM:SS block digits) in the top-right corner and hundredths `.cc` in normal
+  text right-aligned; log lines, objective gaps and EVENTS timestamps use
+  `HH:MM:SS.cc`
 - middle row: **three side-by-side containers** (at 220 cols: AGENT ~90 |
   PLUGIN ~91 | DASHBOARD as narrow as its content needs, currently ~39; the
   DASHBOARD width is computed from its longest rendered line every frame, so

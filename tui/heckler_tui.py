@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import copy
 import curses
+from datetime import datetime
 import json
 import math
 import os
@@ -36,7 +37,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.3.0"
+TUI_VERSION = "2.4.0"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -128,6 +129,18 @@ def fmt_track_time(sec: float) -> str:
     m = (sec % 3600) // 60
     s = sec % 60
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+def fmt_clock_time(sec: float) -> str:
+    """HH:MM:SS.cc timestamp for log lines, gaps and events."""
+    total_cs = int(max(0.0, float(sec)) * 100.0 + 0.5)
+    h = total_cs // 360000
+    rem = total_cs % 360000
+    m = rem // 6000
+    rem %= 6000
+    secs = rem // 100
+    cs = rem % 100
+    return f"{h:02d}:{m:02d}:{secs:02d}.{cs:02d}"
 
 
 def fmt_time_dec(sec: float) -> str:
@@ -1807,6 +1820,74 @@ class LiveState(DemoState):
 # layout: frame = list of rows, each row = list of Seg
 # ---------------------------------------------------------------------------
 
+BIG_DIGITS = {
+    "0": ["█▀█", "█ █", "▀▀▀"],
+    "1": ["▀█ ", " █ ", "▀▀▀"],
+    "2": ["▀▀█", "█▀▀", "▀▀▀"],
+    "3": ["▀▀█", " ▀█", "▀▀▀"],
+    "4": ["█ █", "▀▀█", "  █"],
+    "5": ["█▀▀", "▀▀█", "▀▀▀"],
+    "6": ["█▀▀", "█▀█", "▀▀▀"],
+    "7": ["▀▀█", "  █", "  █"],
+    "8": ["█▀█", "█▀█", "▀▀▀"],
+    "9": ["█▀█", "▀▀█", "▀▀▀"],
+    ":": [" ", "█", " "],
+}
+CLOCK_W = 31  # 27 cols big HH:MM:SS + 1 space + 3 cols ".cc"
+
+
+def build_clock_lines(now: datetime | None = None) -> list[list[Seg]]:
+    """Three-row large digital wall clock with normal-size hundredths right-aligned."""
+    if now is None:
+        now = datetime.now()
+    hhmmss = f"{now.hour:02d}:{now.minute:02d}:{now.second:02d}"
+    frac = f".{(now.microsecond // 10000) % 100:02d}"
+    big = ["", "", ""]
+    for i, ch in enumerate(hhmmss):
+        glyph = BIG_DIGITS.get(ch, BIG_DIGITS[":"])
+        for r in range(3):
+            if i:
+                big[r] += " "
+            big[r] += glyph[r]
+    out: list[list[Seg]] = []
+    for r in range(3):
+        if r == 1:
+            line = [Seg(big[r], "clock"), Seg(" ", "default"), Seg(frac, "dim")]
+        else:
+            line = [Seg(big[r], "clock"), Seg(" " * 4, "default")]
+        out.append(pad_segments(line, CLOCK_W))
+    return out
+
+
+def status_log_width(width: int) -> int:
+    return max(40, width - 2 - CLOCK_W - 1)
+
+
+def overlay_clock(box_rows: list[list[Seg]], width: int, clock_lines: list[list[Seg]] | None = None) -> list[list[Seg]]:
+    if clock_lines is None:
+        clock_lines = build_clock_lines()
+    inner_rows = max(0, len(box_rows) - 2)
+    for i, cline in enumerate(clock_lines[:inner_rows]):
+        row = box_rows[1 + i]
+        if not row:
+            continue
+        border_style = row[-1].style
+        limit = width - 1 - CLOCK_W
+        trimmed: list[Seg] = []
+        rem = limit
+        for seg in row[:-1]:
+            if rem <= 0:
+                break
+            t = seg.text[:rem]
+            if t:
+                trimmed.append(Seg(t, seg.style))
+                rem -= len(t)
+        if rem > 0:
+            trimmed.append(Seg(" " * rem, "default"))
+        box_rows[1 + i] = trimmed + pad_segments(cline, CLOCK_W) + [Seg("│", border_style)]
+    return box_rows
+
+
 def make_box(title: str, lines: list[list[Seg]], width: int, height: int,
              focused: bool = False, badge: str = "", tone: str = "line") -> list[list[Seg]]:
     bstyle = "focus" if focused else ("line" if tone == "line" else tone)
@@ -1857,7 +1938,7 @@ def log_entry_style(entry: LogEntry) -> str:
 
 
 def wrap_log_line(entry: LogEntry, width: int) -> list[Seg]:
-    prefix = f"{fmt_time_dec(entry.t)}  {entry.level:<5} {entry.source:<7} "
+    prefix = f"{fmt_clock_time(entry.t)}  {entry.level:<5} {entry.source:<7} "
     text = prefix + entry.text
     style = log_entry_style(entry)
     lines = textwrap.wrap(text, width=max(10, width), break_long_words=True) or [""]
@@ -1932,7 +2013,7 @@ def build_analysis_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         audio_curve_style = "bad"
     else:
         gap_txt = "gap active" if demo.gap_active else "no gap"
-        last_gap = f"last {demo.gaps[-1].duration_ms} ms @ {fmt_time_dec(demo.gaps[-1].t)}" if demo.gaps else "no gaps yet"
+        last_gap = f"last {demo.gaps[-1].duration_ms} ms @ {fmt_clock_time(demo.gaps[-1].t)}" if demo.gaps else "no gaps yet"
         audio_detail = f"{gap_txt} · {last_gap}"
         audio_val_style = "warn" if demo.gap_active else "default"
         audio_curve_style = "agent"
@@ -2031,16 +2112,18 @@ def build_events_lines(demo: DemoState, inner_w: int) -> tuple[list[list[Seg]], 
     head = [[Seg("  " + note, "warn" if open_stop is not None else "events")]]
 
     stress_w = 9
-    phase_w = min(38, max(18, w - 22 - stress_w - 24))
-    attr_w = max(16, w - 22 - phase_w - 1 - stress_w - 2)
-    head.append([Seg(f"{'#':>3}  {'time':<8} {'src':<7} {f'step':<{phase_w}} {f'stress':<{stress_w}} attribution", "dim")])
+    time_w = 12
+    pre_w = 5 + (time_w + 1) + 8  # id(5) + time(13) + src(8)
+    phase_w = min(38, max(18, w - pre_w - stress_w - 24))
+    attr_w = max(16, w - pre_w - phase_w - 1 - stress_w - 2)
+    head.append([Seg(f"{'#':>3}  {'time':<{time_w}} {'src':<7} {f'step':<{phase_w}} {f'stress':<{stress_w}} attribution", "dim")])
 
     rows: list[list[Seg]] = []
     if not merged:
         rows.append([Seg("no cutouts reported yet", "dim")])
         return head, rows
 
-    cont_indent = " " * (22 + phase_w + 1 + stress_w + 1)
+    cont_indent = " " * (pre_w + phase_w + 1 + stress_w + 1)
     for _t, kind, obj in merged:
         if kind == "cutout":
             ev = obj  # type: EventRec
@@ -2050,7 +2133,7 @@ def build_events_lines(demo: DemoState, inner_w: int) -> tuple[list[list[Seg]], 
             attr_lines = textwrap.wrap(attr, width=attr_w, break_long_words=True) or [""]
             rows.append([
                 Seg(f"{ev.id:>3}  ", "dim" if ev.undone else "events"),
-                Seg(f"{fmt_time_dec(ev.t):<8} ", base),
+                Seg(f"{fmt_clock_time(ev.t):<{time_w}} ", base),
                 Seg(f"{ev.source[:7]:<7} ", "dim" if ev.undone else "events"),
                 Seg(f"{ev.phase[:phase_w]:<{phase_w}} ", base),
                 Seg(f"{stress_short[:stress_w]:<{stress_w}} ", "dim" if ev.undone else "warn"),
@@ -2075,7 +2158,7 @@ def build_events_lines(demo: DemoState, inner_w: int) -> tuple[list[list[Seg]], 
             attr_lines = textwrap.wrap(attr, width=attr_w, break_long_words=True) or [""]
             rows.append([
                 Seg(f"S{rec.id:<2}  ", "warn"),
-                Seg(f"{fmt_time_dec(rec.t_start):<8} ", "warn"),
+                Seg(f"{fmt_clock_time(rec.t_start):<{time_w}} ", "warn"),
                 Seg(f"{'host':<7} ", "good"),
                 Seg(f"{rec.phase[:phase_w]:<{phase_w}} ", "warn"),
                 Seg(f"{stress_short[:stress_w]:<{stress_w}} ", "warn"),
@@ -2099,7 +2182,7 @@ def build_gaps_readout_lines(demo: DemoState, inner_w: int, max_gaps: int = 4) -
     elif max_gaps > 0:
         for g in demo.gaps[-max_gaps:]:
             out.append([
-                Seg(f"{fmt_time_dec(g.t)}  ", "dim"),
+                Seg(f"{fmt_clock_time(g.t)}  ", "dim"),
                 Seg(f"{g.duration_ms:>4} ms  ", "capture"),
                 Seg(f"min {g.min_dbfs:.1f} dBFS  ", "dim"),
                 Seg(g.phase, "default"),
@@ -2888,7 +2971,7 @@ def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         audio_detail = f"SILENT {st.duration(demo.elapsed):.1f} s"
         audio_vstyle, audio_cstyle = "bad", "bad"
     else:
-        last_gap = f"last gap {demo.gaps[-1].duration_ms} ms @ {fmt_time_dec(demo.gaps[-1].t)}" if demo.gaps else "no gaps yet"
+        last_gap = f"last gap {demo.gaps[-1].duration_ms} ms @ {fmt_clock_time(demo.gaps[-1].t)}" if demo.gaps else "no gaps yet"
         audio_detail = last_gap
         audio_vstyle, audio_cstyle = ("warn" if demo.gap_active else "default"), "good"
     rows = [
@@ -2935,7 +3018,7 @@ def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     else:
         for g in demo.gaps[-2:]:
             out.append([
-                Seg(f"  {fmt_time_dec(g.t)}  ", "capture"),
+                Seg(f"  {fmt_clock_time(g.t)}  ", "capture"),
                 Seg(f"{g.duration_ms:>4} ms  ", "capture"),
                 Seg(f"min {g.min_dbfs:.1f} dBFS  ", "dim"),
                 Seg(g.phase, "default"),
@@ -3131,8 +3214,8 @@ def compose_wide_frame(demo: DemoState, width: int, height: int, *,
     top_h, middle_h, bottom_h, left_w, right_w, events_h, gaps_h = pane_wide_sizes(width, height)
     agent_w, plugin_w, dash_w = pane_wide_middle_widths(width, demo)
 
-    # top status stream full width
-    inner_top_w = width - 2
+    # top status stream full width, with large wall clock in the top-right corner
+    inner_top_w = status_log_width(width)
     inner_top_h = top_h - 2
     wrapped_all = build_status_lines(demo, inner_top_w)
     rows_top = [[s] for s in wrapped_all]
@@ -3147,6 +3230,7 @@ def compose_wide_frame(demo: DemoState, width: int, height: int, *,
         badge_top = f"scroll -{sc}"
     status_box = make_box(f" {I_LIST} STATUS — event stream", visible_top, width, top_h,
                           focused=(focus == "status"), badge=badge_top)
+    status_box = overlay_clock(status_box, width)
 
     # middle row: AGENT | PLUGIN | DASHBOARD (three side-by-side containers with narrower curves)
     agent_lines = build_agent_wide_lines(demo, agent_w - 2)
@@ -3218,8 +3302,8 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
     header = build_header(demo, width, frozen)
     top_h, bottom_h, control_w, left_w, analysis_h, events_h, gaps_h = pane_sizes(width, height)
 
-    # --- top pane: full-width status / event stream ---
-    inner_top_w = width - 2
+    # --- top pane: full-width status / event stream + top-right wall clock ---
+    inner_top_w = status_log_width(width)
     inner_top_h = top_h - 2
     wrapped_all: list[Seg] = build_status_lines(demo, inner_top_w)
     rows_top: list[list[Seg]] = [[s] for s in wrapped_all]
@@ -3235,6 +3319,7 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
         badge_top = f"scroll -{sc}"
     status_box = make_box(f" {I_LIST} STATUS — event stream", visible_top, width, top_h,
                           focused=(focus == "status"), badge=badge_top)
+    status_box = overlay_clock(status_box, width)
 
     # --- left column top: analysis (telemetry / thresholds / combinations) or probe view ---
     inner_left_w = left_w - 2
@@ -3320,7 +3405,7 @@ class CursesAttr:
             "key": bold | rev, "orange": bold,
             "agent": bold, "plugin": bold, "events": bold, "control": bold,
             "status": bold, "focus": bold, "capture": bold, "amber": bold, "green_hi": bold,
-            "banner_on": rev | bold, "banner_off": rev | bold, "banner_gap": rev | bold,
+            "clock": bold, "banner_on": rev | bold, "banner_off": rev | bold, "banner_gap": rev | bold,
         }
         self.default_attr = self.map["default"]
         try:
@@ -3354,6 +3439,7 @@ class CursesAttr:
                     "status": (251, 233),   # white bold — event stream
                     "focus": (251, 233),    # focused border
                     "capture": (175, 233),     # dragonPink — objective gap capture
+                    "clock": (251, 233),       # bright white large clock digits
                     "amber": (214, 233),       # bright amber — distinguishable from green
                     "green_hi": (114, 233),    # strong bright green — dashboard Go circles
                     "banner_on": (233, 175),   # dark on dragonPink
@@ -3363,7 +3449,8 @@ class CursesAttr:
                 flags = {"title": bold, "bad": bold, "bar": bold, "key": bold,
                          "agent": bold, "plugin": bold, "events": bold, "control": bold,
                          "status": bold, "focus": bold, "capture": bold, "amber": bold,
-                         "green_hi": bold, "banner_on": bold, "banner_off": bold, "banner_gap": bold}
+                         "green_hi": bold, "clock": bold, "banner_on": bold, "banner_off": bold,
+                         "banner_gap": bold}
                 for idx, (style, (fg, bg)) in enumerate(pairs.items(), start=1):
                     curses.init_pair(idx, fg, bg)
                     self.map[style] = curses.color_pair(idx) | flags.get(style, 0)
@@ -3389,6 +3476,7 @@ class CursesAttr:
                     "status": (curses.COLOR_WHITE, -1),
                     "focus": (curses.COLOR_WHITE, -1),
                     "capture": (curses.COLOR_MAGENTA, -1),
+                    "clock": (curses.COLOR_WHITE, -1),
                     "amber": (curses.COLOR_YELLOW, -1),
                     "green_hi": (curses.COLOR_GREEN, -1),
                     "banner_on": (curses.COLOR_BLACK, curses.COLOR_MAGENTA),
@@ -3398,7 +3486,8 @@ class CursesAttr:
                 flags = {"title": bold, "bad": bold, "bar": bold, "key": bold, "line": dim, "dim": dim,
                          "agent": bold, "plugin": bold, "events": bold, "control": bold,
                          "status": bold, "focus": bold, "capture": bold, "amber": bold,
-                         "green_hi": bold, "banner_on": bold, "banner_off": bold, "banner_gap": bold}
+                         "green_hi": bold, "clock": bold, "banner_on": bold, "banner_off": bold,
+                         "banner_gap": bold}
                 for idx, (style, (fg, bg)) in enumerate(pairs8.items(), start=1):
                     curses.init_pair(idx, fg, bg)
                     self.map[style] = curses.color_pair(idx) | flags.get(style, 0)
@@ -3411,7 +3500,7 @@ class CursesAttr:
                 "key": bold | rev, "orange": bold,
                 "agent": bold, "plugin": bold, "events": bold, "control": bold,
                 "status": bold, "focus": bold, "capture": bold, "amber": bold, "green_hi": bold,
-                "banner_on": rev | bold, "banner_off": rev | bold, "banner_gap": rev | bold,
+                "clock": bold, "banner_on": rev | bold, "banner_off": rev | bold, "banner_gap": rev | bold,
             }
             self.default_attr = 0
 
@@ -3595,7 +3684,7 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
     def _main(stdscr: curses.window) -> None:
         curses.curs_set(0)
         stdscr.keypad(True)
-        stdscr.timeout(120)
+        stdscr.timeout(60)
         attrs = CursesAttr()
         attrs.init()
         try:
@@ -4463,7 +4552,7 @@ class AppState:
         else:
             top_h, bottom_h, _control_w, left_w, analysis_h, events_h, _gaps_h = pane_sizes(self.view_w, self.view_h)
         if self.focus == "status":
-            wrapped = build_status_lines(self.demo, self.view_w - 2) if self.view_w >= MIN_W and self.view_h >= MIN_H else []
+            wrapped = build_status_lines(self.demo, status_log_width(self.view_w)) if self.view_w >= MIN_W and self.view_h >= MIN_H else []
             max_scroll = max(0, len(wrapped) - (top_h - 2))
             if ch == curses.KEY_UP:
                 self.log_follow = False
