@@ -188,17 +188,27 @@ the panel; no cutouts are logged while it is open.
 
 Wide layout at 220x70 (>= 190x60):
 
-- header 3 rows: identity / run+phase / global status (no horizontal metric wall)
-- STATUS event stream 220x9 full width
-- two side-by-side telemetry boxes 110x30 each:
-  - **AGENT** (phone/device): CPU, memory, SoC zone, app audio, storage I/O —
-    each curve in its own thin-lined table row with explicit scale range
-    (`min-max unit`), trend cell, current value and note/limit; thresholds +
-    combinations below
-  - **PLUGIN** (heckler-plugin): source/seq/age, state/labels, preflight line,
-    metric curves in the same thin-lined table, other metrics and plugin events
-- bottom 220x28: left stack EVENTS (17) + GAPS & READOUT (11), right CONTROL
-  rendered in two sub-columns (keys | command/up-next/history/status)
+- header 3 rows: identity / run+phase / global status; row 3 highlights
+  **OBJECTIVE GAP CAPTURE: ON — listening** (green) or **OFF — tap-only**
+  (yellow)
+- STATUS event stream 220x7 full width (white border)
+- two side-by-side telemetry boxes 110x35 each, colour-grouped:
+  - **AGENT** (teal border/title): a full-width capture banner at the top
+    (green ON / yellow OFF / red GAP ACTIVE), CPU, memory, SoC zone, app
+    audio, storage I/O curves, then **OBJECTIVE GAPS** (count + last gaps),
+    thresholds and combinations
+  - **PLUGIN** (purple border/title): source/seq/age, state/labels, preflight
+    line, metric curves in the same thin-lined table, other metrics and plugin
+    events
+- bottom 220x25: left **EVENTS** (orange, full height) for cutouts and audio
+  stops; right **CONTROL** (green, two sub-columns) for keys, command,
+  up-next, history, status (capture state, reproducible/in-progress readout)
+- the separate GAPS & READOUT box is gone in the wide layout: objective gaps
+  live in AGENT, cutouts/audio stops in EVENTS, threshold readout in CONTROL
+
+Colour grouping: boxes that belong to the same component share a border/title
+colour — AGENT = teal, PLUGIN = purple, EVENTS = orange, CONTROL = green,
+STATUS = white. Semantic warn/error/badge colours stay independent.
 
 The compact (pre-1.5) layout with `p` toggling ANALYSIS/PROBE is still used on
 smaller terminals.

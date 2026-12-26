@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "1.7.1"
+TUI_VERSION = "1.8.0"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -1553,8 +1553,9 @@ class LiveState(DemoState):
 # ---------------------------------------------------------------------------
 
 def make_box(title: str, lines: list[list[Seg]], width: int, height: int,
-             focused: bool = False, badge: str = "") -> list[list[Seg]]:
-    bstyle = "accent" if focused else "line"
+             focused: bool = False, badge: str = "", tone: str = "line") -> list[list[Seg]]:
+    bstyle = "focus" if focused else tone
+    title_style = "focus" if focused else tone
     inner_w = width - 2
     inner_h = height - 2
 
@@ -1570,7 +1571,7 @@ def make_box(title: str, lines: list[list[Seg]], width: int, height: int,
         fill_n = max(0, width - 2 - len(core) - 1)
 
     top = [
-        Seg("╭", bstyle), Seg(core, "title"), Seg("─" * fill_n, bstyle),
+        Seg("╭", bstyle), Seg(core, title_style), Seg("─" * fill_n, bstyle),
         Seg(badge_part, bstyle), Seg("╮", bstyle),
     ]
     top = pad_segments(top, width, bstyle)
@@ -1935,7 +1936,7 @@ def build_probe_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     w = max(40, inner_w)
     probes = getattr(demo, "probes_raw", None) or {}
     if not probes:
-        out.append([Seg(f" {I_HEART} PROBE — plugin telemetry", "title")])
+        out.append([Seg(f" {I_HEART} PROBE — plugin telemetry", "plugin")])
         out.append([Seg(" no plugin source connected", "warn")])
         out.append([Seg(" heckler-plugin sends packets to agent action dev.stefan.heckler.PROBE", "dim")])
         return out
@@ -1961,7 +1962,7 @@ def build_probe_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         health_style = "good" if not stale else "warn"
         seq = info.get("lastSeq", last.get("seq", "?"))
         out.append([
-            Seg(f" {I_HEART} {src}", "title"),
+            Seg(f" {I_HEART} {src}", "plugin"),
             Seg(f"  seq {seq} · age {age_s:.1f} s · pkts {info.get('packets', 0)} · bad {info.get('badPackets', 0)}",
                 health_style),
         ])
@@ -2038,7 +2039,7 @@ def build_probe_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
             v = metrics.get(k)
             hist = hist_for_src.get(k, [])
             bad_metric = (k in ("underrunCount", "bufferingEvents", "playerErrorCount", "sinkErrorCount", "codecErrorCount") and float(v or 0) > 0)
-            style = "warn" if bad_metric else ("magenta" if k == "bufferedAheadMs" else "accent")
+            style = "warn" if bad_metric else "plugin"
             unit = "ms" if k.endswith("Ms") else ""
             table_rows.append((short_names.get(k, k), hist, _fmt_probe_metric(k, v), notes.get(k, ""), style, style, unit))
         out.extend(chart_table(table_rows, inner_w))
@@ -2053,7 +2054,7 @@ def build_probe_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         pevs = [e for e in getattr(demo, "probe_events", []) if e.get("source") == src]
         if pevs:
             out.append([])
-            out.append([Seg(f" {I_GAP} plugin events", "title"), Seg(f"  last {min(4, len(pevs))} of {len(pevs)}", "dim")])
+            out.append([Seg(f" {I_GAP} plugin events", "plugin"), Seg(f"  last {min(4, len(pevs))} of {len(pevs)}", "dim")])
             for ev in pevs[-4:]:
                 et = str(ev.get("type") or "event")
                 style = "warn" if et in ("underrun", "sink_error", "codec_error", "player_error", "load_error", "output_lost") else "default"
@@ -2078,7 +2079,7 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
         out.append([Seg(f"  {k:<10}", "key"), Seg(desc, style)])
 
     def head(t: str) -> None:
-        out.append([Seg(t, "title")])
+        out.append([Seg(t, "control")])
 
     head(f"{I_PLAY} RUN")
     if demo.running:
@@ -2161,7 +2162,8 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     state = "running" if demo.running else ("finished" if demo.finished else "idle")
     out.append([Seg("  state: ", "dim"), Seg(state, "good" if demo.running else "warn")])
     out.append([Seg("  button: ", "dim"), Seg("overlay" if demo.is_live else "overlay (sim)", "default")])
-    out.append([Seg("  capture: ", "dim"), Seg("listening", "good")])
+    out.append([Seg("  capture: ", "dim"),
+                Seg("ON — listening" if demo.capture_ok else "OFF — tap-only", "good" if demo.capture_ok else "warn")])
     if demo.is_live and getattr(demo, "churn_info", ""):
         ch = demo.churn_info
         out.append([Seg("  churn: ", "dim"),
@@ -2232,7 +2234,7 @@ def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
         (f"  │  {I_CHIP} MemAvailable ", "dim"), (f"{demo.mem_now} MB", "warn" if demo.mem_now < 600 else "default"),
         ("  │  app CPU ", "dim"), (f"{demo.cpu_now:.0f}%", "default"),
         (f"  │  {I_VOL} audio ", "dim"), (f"{demo.dbfs_now:.1f} dBFS", "default"),
-        ("  │  capture ", "dim"), (demo.capture_label, "good" if demo.capture_ok else "dim"),
+        ("  │  gap capture ", "dim"), ("ON — listening" if demo.capture_ok else "OFF — tap-only", "good" if demo.capture_ok else "warn"),
         (f"  │  {I_HEART} probe ", "dim"),
     ]
     if demo.is_live:
@@ -2279,18 +2281,20 @@ def pane_sizes(width: int, height: int) -> tuple[int, int, int, int, int, int, i
 
 
 def pane_wide_sizes(width: int, height: int) -> tuple[int, int, int, int, int, int, int]:
-    """Return (top_h, middle_h, bottom_h, left_w, right_w, events_h, gaps_h) for wide layout."""
+    """Return (top_h, middle_h, bottom_h, left_w, right_w, events_h, gaps_h) for wide layout.
+
+    Wide layout has no separate GAPS box: objective gaps live inside AGENT and
+    cutouts/audio stops fill the full-height EVENTS box below it.
+    """
     body_h = height - 3
-    top_h = max(7, min(11, int(round(body_h * 0.14))))
-    bottom_h = max(22, min(30, int(round(body_h * 0.42))))
+    top_h = max(6, min(8, int(round(body_h * 0.11))))
+    bottom_h = max(20, min(27, int(round(body_h * 0.38))))
     bottom_h = min(bottom_h, max(12, body_h - top_h - 14))
     middle_h = body_h - top_h - bottom_h
     left_w = width // 2
     right_w = width - left_w
-    events_h = max(8, min(18, int(round(bottom_h * 0.60))))
-    gaps_h = max(6, bottom_h - events_h)
-    if events_h + gaps_h != bottom_h:
-        gaps_h = bottom_h - events_h
+    events_h = bottom_h
+    gaps_h = 0
     return top_h, middle_h, bottom_h, left_w, right_w, events_h, gaps_h
 
 
@@ -2367,13 +2371,17 @@ def build_header_wide(demo: DemoState, width: int, frozen: bool) -> list[list[Se
         else:
             v3 += [Seg(f"{I_HEART} plugin —", "dim")]
         v3.append(Seg("  │  ", "line"))
-        v3 += [Seg(demo.capture_label[:22], "good" if demo.capture_ok else "dim")]
+        if demo.capture_ok:
+            v3 += [Seg(f"{I_VOL} OBJECTIVE GAP CAPTURE: ON — listening", "good")]
+        else:
+            v3 += [Seg(f"{I_WARN} OBJECTIVE GAP CAPTURE: OFF — tap-only", "warn")]
         v3.append(Seg("  │  ", "line"))
         v3 += [Seg(demo.safety_label, "good" if demo.safety_ok else "bad")]
     else:
         v3 += [Seg(f"{I_WARN} demo mode", "warn"),
                Seg("  │  ", "line"), Seg("target audio " + ("SILENT" if demo.audio_is_stopped else "playing"), "dim"),
-               Seg("  │  ", "line"), Seg(demo.capture_label, "dim"),
+               Seg("  │  ", "line"),
+               Seg("OBJECTIVE GAP CAPTURE: ON — listening" if demo.capture_ok else "OBJECTIVE GAP CAPTURE: OFF — tap-only", "good" if demo.capture_ok else "warn"),
                Seg("  │  ", "line"), Seg(demo.safety_label, "good")]
     row3 = pad_segments(v3, width)
     return [row1, row2, row3]
@@ -2381,6 +2389,19 @@ def build_header_wide(demo: DemoState, width: int, frozen: bool) -> list[list[Se
 
 def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     out: list[list[Seg]] = []
+    # prominent objective audio gap capture banner (agent-owned feature)
+    if demo.capture_ok:
+        btxt = f" {I_VOL} OBJECTIVE GAP CAPTURE: ON — listening"
+        if demo.gap_active:
+            btxt += " · GAP ACTIVE"
+            bstyle = "banner_gap"
+        else:
+            bstyle = "banner_on"
+    else:
+        btxt = f" {I_WARN} OBJECTIVE GAP CAPTURE: OFF — tap-only (enable in heckler app)"
+        bstyle = "banner_off"
+    out.append([Seg(btxt[:inner_w].ljust(inner_w), bstyle)])
+    out.append([])
     cpu_style = "warn" if demo.cpu_now > 85 else "default"
     mem_style = "warn" if demo.mem_now < 600 else "default"
     zone_style = "warn" if demo.zone_now >= 76 else "default"
@@ -2408,12 +2429,31 @@ def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     ]
     out.extend(chart_table(rows, inner_w))
     out.append([])
+    # objective gaps live in the AGENT window
+    gap_note = f"  {len(demo.gaps)} detected" if len(demo.gaps) <= 2 else f"  {len(demo.gaps)} detected · last 2 shown"
+    out.append([Seg(f" {I_GAP} OBJECTIVE GAPS", "agent"), Seg(gap_note, "warn" if demo.gaps else "dim")])
+    if not demo.gaps:
+        if not demo.capture_ok:
+            out.append([Seg("  none — capture is OFF (tap-only); enable objective gap capture on the phone to detect audible dropouts", "warn")])
+        elif demo.is_live and not demo.running:
+            out.append([Seg("  none — listening; objective gaps are only recorded during an active test run", "dim")])
+        else:
+            out.append([Seg("  none detected", "dim")])
+    else:
+        for g in demo.gaps[-2:]:
+            out.append([
+                Seg(f"  {fmt_time_dec(g.t)}  ", "dim"),
+                Seg(f"{g.duration_ms:>4} ms  ", "warn"),
+                Seg(f"min {g.min_dbfs:.1f} dBFS  ", "dim"),
+                Seg(g.phase, "default"),
+            ])
+    out.append([])
     if demo.is_live and not demo.running and not demo.thresholds:
-        out.append([Seg(" MONITOR MODE", "title"),
+        out.append([Seg(" MONITOR MODE", "agent"),
                     Seg("  no active stress run — device telemetry only · a auto · A auto+churn · m manual", "dim")])
         return out
     # thresholds
-    out.append([Seg(f" {I_SLIDER} THRESHOLDS", "title"), Seg("  levels 30-100% · confirm 2 · cells = hits/trials", "dim")])
+    out.append([Seg(f" {I_SLIDER} THRESHOLDS", "agent"), Seg("  levels 30-100% · confirm 2 · cells = hits/trials", "dim")])
     hdr = [Seg(f"{'stressor':<9}", "dim")]
     for lvl in ("30", "50", "70", "85", "100"):
         hdr.append(Seg(f"{lvl:>5} ", "dim"))
@@ -2433,7 +2473,7 @@ def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         line.append(Seg(row.outcome, ostyle))
         out.append(line)
     out.append([])
-    out.append([Seg(f" {I_COGS} COMBINATIONS", "title")])
+    out.append([Seg(f" {I_COGS} COMBINATIONS", "agent")])
     if not demo.combos:
         out.append([Seg("none yet — queued after staircases (fallback: max tested level)", "dim")])
     else:
@@ -2455,7 +2495,7 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
         dst.append([Seg(f"  {k:<10}", "key"), Seg(desc[:limit], style)])
 
     def head(dst: list[list[Seg]], t: str) -> None:
-        dst.append([Seg(t, "title")])
+        dst.append([Seg(t, "control")])
 
     head(left, f"{I_PLAY} RUN")
     if demo.running:
@@ -2531,7 +2571,8 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
     state = "running" if demo.running else ("finished" if demo.finished else "idle")
     right.append([Seg("  state: ", "dim"), Seg(state, "good" if demo.running else "warn")])
     right.append([Seg("  button: ", "dim"), Seg("overlay" if demo.is_live else "overlay (sim)", "default")])
-    right.append([Seg("  capture: ", "dim"), Seg("listening" if demo.capture_ok else "tap-only", "default")])
+    right.append([Seg("  capture: ", "dim"),
+                  Seg("ON — listening" if demo.capture_ok else "OFF — tap-only", "good" if demo.capture_ok else "warn")])
     if demo.is_live and getattr(demo, "churn_info", ""):
         ch = demo.churn_info
         right.append([Seg("  churn: ", "dim"), Seg(ch[:max(12, colw2 - 9)], "good" if ch.startswith(("ON", "ARMED")) else "dim")])
@@ -2542,6 +2583,15 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
             right.append([Seg("  link: ", "dim"), Seg("live via adb", "good")])
     else:
         right.append([Seg("  link: ", "dim"), Seg("mock adb bridge", "default")])
+    # threshold readout moved here from the removed GAPS & READOUT box
+    confirmed = [r for r in demo.thresholds if r.confirmed]
+    running = [r for r in demo.thresholds if not r.confirmed and "in progress" in r.outcome]
+    if confirmed:
+        txt = ", ".join(f"{DISPLAY[r.stressor]} {r.outcome.split(' at ')[1].split(' (')[0]}" for r in confirmed)
+        right.append([Seg("  reproducible: ", "dim"), Seg(txt[:max(8, colw2 - 17)], "good")])
+    if running:
+        txt = ", ".join(DISPLAY[r.stressor] for r in running)
+        right.append([Seg("  in progress: ", "dim"), Seg(txt[:max(8, colw2 - 16)], "accent")])
 
     rows = max(len(left), len(right))
     out: list[list[Seg]] = []
@@ -2576,18 +2626,18 @@ def compose_wide_frame(demo: DemoState, width: int, height: int, *,
         visible_top = rows_top[max(0, end - inner_top_h):end]
         badge_top = f"scroll -{sc}"
     status_box = make_box(f" {I_LIST} STATUS — event stream", visible_top, width, top_h,
-                          focused=(focus == "status"), badge=badge_top)
+                          focused=(focus == "status"), badge=badge_top, tone="status")
 
-    # middle left: AGENT device/phone telemetry | middle right: PLUGIN telemetry
+    # middle left: AGENT device/phone telemetry + objective gaps | middle right: PLUGIN telemetry
     agent_lines = build_agent_wide_lines(demo, left_w - 2)
-    agent_box = make_box(f" {I_CHIP} AGENT — phone / device telemetry", agent_lines, left_w, middle_h,
-                         focused=(focus == "analysis"))
+    agent_box = make_box(f" {I_CHIP} AGENT — phone / device telemetry · gap capture", agent_lines, left_w, middle_h,
+                         focused=(focus == "analysis"), tone="agent")
     plugin_lines = build_probe_lines(demo, right_w - 2)
     plugin_badge = "live" if getattr(demo, "probe_primary", "") else "no source"
     plugin_box = make_box(f" {I_HEART} PLUGIN — heckler-plugin telemetry", plugin_lines, right_w, middle_h,
-                          focused=False, badge=plugin_badge)
+                          focused=False, badge=plugin_badge, tone="plugin")
 
-    # bottom left: EVENTS + GAPS & READOUT stacked
+    # bottom left: EVENTS (cutouts / audio stops) full height; gaps now live in AGENT
     inner_left_w = left_w - 2
     ev_head, ev_rows = build_events_lines(demo, inner_left_w)
     body_cap = max(1, (events_h - 2) - len(ev_head))
@@ -2601,12 +2651,8 @@ def compose_wide_frame(demo: DemoState, width: int, height: int, *,
         visible_ev = ev_rows[max(0, end - body_cap):end]
         badge_events = f"scroll -{sc}"
     events_box = make_box(f" {I_HAND} EVENTS — cutouts / audio stop", ev_head + visible_ev, left_w, events_h,
-                          focused=(focus == "events"), badge=badge_events)
-    has_readout_parts = any(r.confirmed for r in demo.thresholds) or any(not r.confirmed and "in progress" in r.outcome for r in demo.thresholds)
-    gap_cap = max(0, (gaps_h - 2) - (4 + (1 if has_readout_parts else 0)))
-    gaps_lines = build_gaps_readout_lines(demo, inner_left_w, max_gaps=gap_cap)
-    gaps_box = make_box(f" {I_GAP} GAPS & READOUT", gaps_lines, left_w, gaps_h)
-    left_rows = events_box + gaps_box
+                          focused=(focus == "events"), badge=badge_events, tone="events")
+    left_rows = events_box
 
     # bottom right: CONTROL in two sub-columns
     control_lines = build_control_lines_wide(demo, right_w - 2, command_mode=command_mode,
@@ -2614,7 +2660,8 @@ def compose_wide_frame(demo: DemoState, width: int, height: int, *,
                                              frozen=frozen, stop_armed=stop_armed, history=history,
                                              probe_view=probe_view)
     control_box = make_box(f" {I_KEYB} CONTROL", control_lines, right_w, bottom_h,
-                           focused=command_mode, badge="keys" if not command_mode else "input")
+                           focused=command_mode, badge="keys" if not command_mode else "input",
+                           tone="control")
 
     body: list[list[Seg]] = list(status_box)
     for y in range(middle_h):
@@ -2661,7 +2708,7 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
         visible_top = rows_top[start:end]
         badge_top = f"scroll -{sc}"
     status_box = make_box(f" {I_LIST} STATUS — event stream", visible_top, width, top_h,
-                          focused=(focus == "status"), badge=badge_top)
+                          focused=(focus == "status"), badge=badge_top, tone="status")
 
     # --- left column top: analysis (telemetry / thresholds / combinations) or probe view ---
     inner_left_w = left_w - 2
@@ -2677,7 +2724,8 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
     badge_analysis = "scroll " + str(analysis_scroll) if analysis_scroll > 0 else ""
     analysis_box = make_box(analysis_title,
                             analysis_lines, left_w, analysis_h,
-                            focused=(focus == "analysis"), badge=badge_analysis)
+                            focused=(focus == "analysis"), badge=badge_analysis,
+                            tone="plugin" if (probe_view and demo.is_live) else "agent")
 
     # --- left column middle: dedicated cutout events / audio stop window ---
     ev_head, ev_rows = build_events_lines(demo, inner_left_w)
@@ -2694,14 +2742,14 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
         badge_events = f"scroll -{sc}"
     events_lines = ev_head + visible_ev
     events_box = make_box(f" {I_HAND} EVENTS — cutouts / audio stop", events_lines, left_w, events_h,
-                          focused=(focus == "events"), badge=badge_events)
+                          focused=(focus == "events"), badge=badge_events, tone="events")
 
     # --- left column bottom: objective gaps + readout (fixed at bottom-left) ---
     # reserve room in the gaps pane for gap title, blank separator, readout title, readout lines
     has_readout_parts = any(r.confirmed for r in demo.thresholds) or any(not r.confirmed and "in progress" in r.outcome for r in demo.thresholds)
     gap_cap = max(0, (gaps_h - 2) - (4 + (1 if has_readout_parts else 0)))
     gaps_lines = build_gaps_readout_lines(demo, inner_left_w, max_gaps=gap_cap)
-    gaps_box = make_box(f" {I_GAP} GAPS & READOUT", gaps_lines, left_w, gaps_h)
+    gaps_box = make_box(f" {I_GAP} GAPS & READOUT", gaps_lines, left_w, gaps_h, tone="agent")
 
     left_rows = analysis_box + events_box + gaps_box
 
@@ -2711,7 +2759,8 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
                                         frozen=frozen, stop_armed=stop_armed, history=history,
                                         probe_view=probe_view)
     control_box = make_box(f" {I_KEYB} CONTROL", control_lines, control_w, bottom_h,
-                           focused=command_mode, badge="keys" if not command_mode else "input")
+                           focused=command_mode, badge="keys" if not command_mode else "input",
+                           tone="control")
 
     body: list[list[Seg]] = list(status_box)
     for y in range(bottom_h):
@@ -2745,6 +2794,9 @@ class CursesAttr:
             "title": bold, "accent": bold, "good": 0, "warn": bold, "bad": bold,
             "magenta": bold, "line": dim, "dim": dim, "default": 0, "bar": rev | bold,
             "key": bold | rev, "orange": bold,
+            "agent": bold, "plugin": bold, "events": bold, "control": bold,
+            "status": bold, "focus": bold, "banner_on": rev | bold, "banner_off": rev | bold,
+            "banner_gap": rev | bold,
         }
         self.default_attr = self.map["default"]
         try:
@@ -2770,8 +2822,21 @@ class CursesAttr:
                     "bar": (251, 235),      # dragonWhite on dragonBlack3 panel
                     "key": (173, 233),      # dragonOrange keys
                     "orange": (173, 233),
+                    # component-group border/title colors
+                    "agent": (109, 233),    # teal — phone/telemetry/gap capture
+                    "plugin": (139, 233),   # purple — heckler-plugin
+                    "events": (173, 233),   # orange — cutouts/audio stops
+                    "control": (108, 233),  # green — control/keys/status
+                    "status": (251, 233),   # white bold — event stream
+                    "focus": (251, 233),    # focused border
+                    "banner_on": (233, 108),   # dark on green
+                    "banner_off": (233, 187),  # dark on yellow
+                    "banner_gap": (233, 167),  # dark on red
                 }
-                flags = {"title": bold, "bad": bold, "bar": bold, "key": bold}
+                flags = {"title": bold, "bad": bold, "bar": bold, "key": bold,
+                         "agent": bold, "plugin": bold, "events": bold, "control": bold,
+                         "status": bold, "focus": bold, "banner_on": bold, "banner_off": bold,
+                         "banner_gap": bold}
                 for idx, (style, (fg, bg)) in enumerate(pairs.items(), start=1):
                     curses.init_pair(idx, fg, bg)
                     self.map[style] = curses.color_pair(idx) | flags.get(style, 0)
@@ -2790,8 +2855,20 @@ class CursesAttr:
                     "bar": (curses.COLOR_WHITE, curses.COLOR_BLUE),
                     "key": (curses.COLOR_YELLOW, -1),
                     "orange": (curses.COLOR_YELLOW, -1),
+                    "agent": (curses.COLOR_CYAN, -1),
+                    "plugin": (curses.COLOR_MAGENTA, -1),
+                    "events": (curses.COLOR_YELLOW, -1),
+                    "control": (curses.COLOR_GREEN, -1),
+                    "status": (curses.COLOR_WHITE, -1),
+                    "focus": (curses.COLOR_WHITE, -1),
+                    "banner_on": (curses.COLOR_BLACK, curses.COLOR_GREEN),
+                    "banner_off": (curses.COLOR_BLACK, curses.COLOR_YELLOW),
+                    "banner_gap": (curses.COLOR_BLACK, curses.COLOR_RED),
                 }
-                flags = {"title": bold, "bad": bold, "bar": bold, "key": bold, "line": dim, "dim": dim}
+                flags = {"title": bold, "bad": bold, "bar": bold, "key": bold, "line": dim, "dim": dim,
+                         "agent": bold, "plugin": bold, "events": bold, "control": bold,
+                         "status": bold, "focus": bold, "banner_on": bold, "banner_off": bold,
+                         "banner_gap": bold}
                 for idx, (style, (fg, bg)) in enumerate(pairs8.items(), start=1):
                     curses.init_pair(idx, fg, bg)
                     self.map[style] = curses.color_pair(idx) | flags.get(style, 0)
@@ -2802,6 +2879,9 @@ class CursesAttr:
                 "title": bold, "accent": bold, "good": 0, "warn": bold, "bad": bold,
                 "magenta": bold, "line": dim, "dim": dim, "default": 0, "bar": rev | bold,
                 "key": bold | rev, "orange": bold,
+                "agent": bold, "plugin": bold, "events": bold, "control": bold,
+                "status": bold, "focus": bold, "banner_on": rev | bold, "banner_off": rev | bold,
+                "banner_gap": rev | bold,
             }
             self.default_attr = 0
 
