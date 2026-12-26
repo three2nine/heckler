@@ -861,6 +861,33 @@ object Engine {
     fun undoLastTap(): Boolean = undoLastTapWithReason() == "undone"
 
     /**
+     * Deletes the chronologically latest still-active event, whether it is a cutout tap or an
+     * audio-stop record (open or closed). Repeated calls walk backwards through the events.
+     * Returns a short human-readable result (also used directly by the adb `delete_last` command).
+     */
+    fun deleteLastEvent(): String {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            if (!running) return "nothing to delete — no run is active"
+            val lastCut = events.lastOrNull { !it.undone }
+            val lastStop = audioStops.lastOrNull()
+            if (lastCut == null && lastStop == null) return "nothing to delete"
+            val stopIsLater = lastStop != null && (lastCut == null || lastStop.tStartMs > lastCut.tMs)
+            if (stopIsLater && lastStop != null) {
+                audioStops.remove(lastStop)
+                val state = if (lastStop.recovered) "recovered after ${lastStop.durationMs}ms" else "unrecovered"
+                Log.i(TAG, "delete last event: removed audio_stop #${lastStop.id} (${lastStop.tStartMs}ms, $state)")
+                writeStateFile(now)
+                publishUi(now)
+                return "deleted audio_stop #${lastStop.id} at t=${lastStop.tStartMs}ms ($state)"
+            }
+            val cut = lastCut ?: return "nothing to delete"
+            val res = undoLastTapWithReason()
+            return if (res == "undone") "deleted cutout #${cut.id} at t=${cut.tMs}ms" else res
+        }
+    }
+
+    /**
      * Undoes the last reported (not yet undone) cutout. Returns "undone" on success or a short
      * reason why it could not be undone (shown in the UI next to the undo button and via adb).
      *

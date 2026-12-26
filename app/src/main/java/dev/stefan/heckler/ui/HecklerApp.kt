@@ -229,7 +229,7 @@ fun HecklerApp() {
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "adb: tap · audio_stop (,) · audio_continue (.) · undo · stop · state · events · report",
+                        "adb: tap · audio_stop (,) · audio_continue (.) · undo · delete_last · stop · state · events · report",
                         color = Hk.InkFaint, fontSize = 11.5.sp, lineHeight = 16.sp
                     )
                 }
@@ -314,7 +314,7 @@ fun HecklerApp() {
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd <cmd>\n" +
-                            "cmd: ping · state · events · thresholds · report · telemetry · tap · audio_stop · audio_continue · undo · stop\n" +
+                            "cmd: ping · state · snapshot · events · thresholds · report · telemetry · tap · audio_stop · audio_continue · undo · delete_last · stop\n" +
                             "start via: am start -n dev.stefan.heckler/.AdbStartActivity --es cmd start_auto|start_manual …\n" +
                             "results: /sdcard/Android/data/dev.stefan.heckler/files/ (state.json, events.jsonl, runs/<id>/…)",
                         color = Hk.InkDim, fontSize = 11.5.sp, lineHeight = 17.sp

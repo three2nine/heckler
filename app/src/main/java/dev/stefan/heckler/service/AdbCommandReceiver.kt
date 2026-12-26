@@ -14,7 +14,7 @@ import org.json.JSONObject
  *
  *   adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd state
  *   ... --es cmd report | events | thresholds | telemetry | ping
- *   ... --es cmd stop | tap | undo | audio_stop | audio_continue | capture_stop
+ *   ... --es cmd stop | tap | undo | delete_last | audio_stop | audio_continue | capture_stop
  *   (optional --es source <label> for tap/audio_stop/audio_continue, default "adb")
  *
  * Starting a run straight from a broadcast only works while heckler is in the foreground (or holds
@@ -70,11 +70,12 @@ class AdbCommandReceiver : BroadcastReceiver() {
                 "audio_stop" -> Engine.registerAudioStop(source)
                 "audio_continue" -> Engine.registerAudioContinue(source)
                 "undo" -> Engine.undoLastTapWithReason()
+                "delete_last", "undo_event", "delete_event" -> Engine.deleteLastEvent()
                 "capture_stop" -> {
                     Control.disableCapture(ctx)
                     "capture stopped"
                 }
-                else -> "unknown cmd '$cmd'. supported: ping, state, snapshot, report, events, thresholds, telemetry, start_manual, start_auto, stop, tap, undo, audio_stop, audio_continue, capture_stop"
+                else -> "unknown cmd '$cmd'. supported: ping, state, snapshot, report, events, thresholds, telemetry, start_manual, start_auto, stop, tap, undo, delete_last, audio_stop, audio_continue, capture_stop"
             }
         } catch (t: Throwable) {
             "error: ${t.javaClass.simpleName}: ${t.message}"

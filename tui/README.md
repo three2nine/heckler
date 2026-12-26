@@ -73,8 +73,9 @@ heckler-tui (pi5) --ssh--> stefan@10.0.1.9 --adb--> Samsung phone --> heckler-ag
 - actions: space = `tap --es source tui`, `,` = `audio_stop`, `.` =
   `audio_continue`, `u` = `undo`, `s s` = `stop`, `a` = start auto via
   `AdbStartActivity`, `m` = start manual via `AdbStartActivity`
-- commands: `:tap`, `:undo`, `:stop`, `:audio_stop`, `:audio_continue`,
-  `:start_auto`, `:start_manual`, `:note <text>`, `:freeze`, `:follow`, `:clear`
+- commands: `:tap`, `:undo`, `:delete_last`, `:stop`, `:audio_stop`,
+  `:audio_continue`, `:start_auto`, `:start_manual`, `:note <text>`,
+  `:freeze`, `:follow`, `:clear`
 - live mode never shows invented values; probe row shows `—` until
   heckler-plugin is connected
 - env overrides: `HECKLER_SSH_HOST` (default `stefan@10.0.1.9`),
@@ -141,6 +142,7 @@ window only — the gaps/readout window stays pinned at the bottom-left.
 | `,` | audio has stopped — opens a silence interval at the current moment |
 | `.` | audio has continued — closes the interval and records its duration (unrecovered at run end if never pressed) |
 | `u` | undo the last active cutout |
+| `` ` `` | delete the chronologically last event — cutout tap or audio stop record (press repeatedly to walk back) |
 | `s` `s` | stop the run (second press within 2 s confirms) |
 | `a` / `m` | live only: start an auto / manual session on the agent |
 | `r` | restart the demo after it has finished (demo only) |

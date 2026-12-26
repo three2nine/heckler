@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "1.2.0"
+TUI_VERSION = "1.2.1"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -275,7 +275,7 @@ class DemoState:
         self.capture_label = "listening"
         self.capture_ok = True
         self.device = "Galaxy A05s (sim) · Android 14 · 8c · 3.6 GB"
-        self.agent = "heckler-agent 1.2.0-draft (mock adb)"
+        self.agent = "heckler-agent 1.2.1-draft (mock adb)"
         self.run_id = "20261226-1830-demo"
         self.mode = "auto"
         self.running = True
@@ -321,6 +321,9 @@ class DemoState:
                          "in progress · not reproduced up to 85%"),
         ]
         self._next_event_id = 5
+        self._order_seq = 0
+        self._cut_order: dict[int, int] = {}
+        self._stop_order: dict[int, int] = {}
         self.audio_stops: list[AudioStopRec] = []
 
         self.log: list[LogEntry] = []
@@ -539,6 +542,8 @@ class DemoState:
         ev = EventRec(eid, self.elapsed, source, self.phase_title, self.stress_text(),
                       "logged from TUI (simulated tap; demo protocol is not advanced)")
         self.events.append(ev)
+        self._order_seq += 1
+        self._cut_order[eid] = self._order_seq
         self.add_log("EVENT", "host", f"cutout #{eid} logged (simulated tap) · {self.stress_text()} · phase: {self.phase_title}")
 
     def undo(self) -> bool:
@@ -548,6 +553,27 @@ class DemoState:
                 self.add_log("INFO", "host", f"undo last cutout → event #{ev.id} marked undone")
                 return True
         return False
+
+    def delete_last_event(self) -> str:
+        """Delete the chronologically latest active event: cutout tap or audio stop record."""
+        last_cut = next((ev for ev in reversed(self.events) if not ev.undone), None)
+        last_stop = self.audio_stops[-1] if self.audio_stops else None
+        if last_cut is None and last_stop is None:
+            return "nothing to delete"
+        cut_order = self._cut_order.get(last_cut.id, -1) if last_cut is not None else -1
+        stop_order = self._stop_order.get(last_stop.id, -1) if last_stop is not None else -1
+        stop_later = last_stop is not None and (last_cut is None or stop_order > cut_order)
+        if stop_later and last_stop is not None:
+            self.audio_stops.pop()
+            dur = last_stop.duration(self.elapsed)
+            state = f"recovered after {dur:.1f} s" if last_stop.recovered else "unrecovered"
+            self.add_log("INFO", "host", f"delete last event → audio stop S{last_stop.id} removed ({state})")
+            return f"deleted audio stop S{last_stop.id} ({state})"
+        if last_cut is not None:
+            last_cut.undone = True
+            self.add_log("INFO", "host", f"delete last event → cutout #{last_cut.id} removed")
+            return f"deleted cutout #{last_cut.id}"
+        return "nothing to delete"
 
     @property
     def active_audio_stop(self) -> AudioStopRec | None:
@@ -569,6 +595,8 @@ class DemoState:
         rec = AudioStopRec(len(self.audio_stops) + 1, self.elapsed, None,
                            self.phase_title, self.stress_text())
         self.audio_stops.append(rec)
+        self._order_seq += 1
+        self._stop_order[rec.id] = self._order_seq
         self.add_log("EVENT", "host", f"audio STOPPED (,) · {self.stress_text()} · phase: {self.phase_title}")
         return ""
 
@@ -1409,6 +1437,7 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
         key(",", "audio has stopped")
         key(".", "audio has continued")
         key("u", "undo last cutout")
+        key("`", "delete last event (cutout/stop)")
         key("s", "stop run" + (" — press s again!" if stop_armed else " (2 taps)"),
             "warn" if stop_armed else "default")
     elif demo.is_live:
@@ -1762,6 +1791,7 @@ HELP_SECTIONS = [
         (",", "audio has stopped — opens a silence interval (start time)"),
         (".", "audio has continued — closes the interval and measures duration"),
         ("u", "undo the last active cutout"),
+        ("`", "delete the last event — cutout tap or audio stop record (use repeatedly to walk back)"),
         ("a", "live mode only: start an auto session on the agent"),
         ("m", "live mode only: start a manual session on the agent"),
         ("s  s", "stop the run (second press within 2 s confirms)"),
@@ -2166,6 +2196,12 @@ class AppState:
                 self.set_msg("last cutout undone")
             else:
                 self.set_msg("nothing to undo")
+        elif ch == ord("`"):
+            if self.live:
+                r = self._agent_cmd("delete_last")
+                self.set_msg(f"delete_last → {r}")
+            else:
+                self.set_msg(self.demo.delete_last_event())
         elif ch == ord("s"):
             if not self.demo.running:
                 self.set_msg("run already stopped")
@@ -2364,10 +2400,11 @@ class AppState:
         arg = parts[1] if len(parts) > 1 else ""
         demo = self.demo
         if self.live:
-            if cmd in ("tap", "undo", "stop", "audio_stop", "audio_continue"):
-                extras = {"source": "tui"} if cmd in ("tap", "audio_stop", "audio_continue") else None
-                r = self._agent_cmd(cmd, extras)
-                self.set_msg(f"{cmd} → {r}")
+            if cmd in ("tap", "undo", "stop", "audio_stop", "audio_continue", "delete_last", "delete", "undo_event"):
+                wire = "delete_last" if cmd in ("delete", "undo_event") else cmd
+                extras = {"source": "tui"} if wire in ("tap", "audio_stop", "audio_continue") else None
+                r = self._agent_cmd(wire, extras)
+                self.set_msg(f"{wire} → {r}")
                 return
             if cmd in ("start", "start_auto", "auto"):
                 self.set_msg(f"start_auto → {self._agent_start('start_auto')}")
@@ -2383,6 +2420,8 @@ class AppState:
             self.set_msg("cutout logged (simulated)")
         elif cmd == "undo":
             self.set_msg("last cutout undone" if demo.undo() else "nothing to undo")
+        elif cmd in ("delete_last", "delete", "undo_event"):
+            self.set_msg(demo.delete_last_event())
         elif cmd == "stop":
             demo.stop_run("user_stop")
             self.set_msg("run stopped")
