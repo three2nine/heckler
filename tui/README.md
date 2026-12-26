@@ -28,14 +28,16 @@ No third-party packages: Python 3.13 standard library + `curses`.
 ┌ header 1: identity ─ heckler-tui version · DEMO badge · heckler-agent · device ─────────┐
 ├ header 2: run id · mode · phase title · dwell · elapsed/budget · cutouts · gaps ────────┤
 ├ header 3: SoC/battery · MemAvailable · app CPU · audio dBFS · capture · probe · safety ┤
-│ STATUS — event stream    │ ANALYSIS — telemetry / thresholds / events │ CONTROL — keys  │
-│ chronological log,       │ live sparklines, threshold matrix,        │ contextual hotkeys│
-│ wrapped, scrollable,     │ combinations, cutout events, gaps         │ command line,     │
-│ follow on/off            │                                           │ last result/status│
-└──────────────────────────┴───────────────────────────────────────────┴───────────────────┘
+│ STATUS — event stream (full width, one log line per row, follow/scroll)                 │
+├──────────────────────────────────────────────────────────────┬───────────────────────────┤
+│ ANALYSIS — telemetry / thresholds / events                  │ CONTROL — keys           │
+│ live sparklines, threshold matrix, combinations,            │ contextual hotkeys,      │
+│ cutout events (one line each), objective gaps               │ command line, status     │
+└──────────────────────────────────────────────────────────────┴───────────────────────────┘
 ```
 
-At 160 columns the columns are 44 / 80 / 36 characters wide.
+At 160x50: header 3 rows, status stream 160x14 on top, bottom row
+analysis 117x33 left and control 43x33 right.
 
 ## Demo keys
 

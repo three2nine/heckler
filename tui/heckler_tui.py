@@ -614,23 +614,43 @@ def build_center_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
 
     # --- events & gaps ------------------------------------------------------
     section("CUTOUT EVENTS", f"{len(demo.active_events)} active / {len(demo.events)} total")
-    phase_w = max(12, min(40, w - 30))
-    hdr2 = [Seg(f"{'#':>2}  {'time':<8} {'src':<7} {f'step':<{phase_w}} stress", "dim")]
-    out.append(hdr2)
-    for ev in demo.events[-8:]:
-        base = "dim" if ev.undone else "default"
-        stress_short = ev.stress.replace("memory", "mem").replace("storage", "sto")
-        out.append([
-            Seg(f"{ev.id:>2}  ", "dim" if ev.undone else "accent"),
-            Seg(f"{fmt_time_dec(ev.t):<8} ", base),
-            Seg(f"{ev.source[:7]:<7} ", "dim" if ev.undone else "good"),
-            Seg(f"{ev.phase[:phase_w]:<{phase_w}} ", base),
-            Seg(stress_short, "dim" if ev.undone else "warn"),
-        ])
-        out.append([
-            Seg("     → ", "dim"),
-            Seg(ev.attribution + ("  [undone]" if ev.undone else ""), base),
-        ])
+    if w >= 76:
+        stress_w = 9
+        phase_w = min(38, max(18, w - 21 - stress_w - 24))
+        attr_w = max(16, w - 21 - phase_w - 1 - stress_w - 2)
+        out.append([Seg(f"{'#':>2}  {'time':<8} {'src':<7} {f'step':<{phase_w}} {f'stress':<{stress_w}} attribution", "dim")])
+        cont_indent = " " * (21 + phase_w + 1 + stress_w + 1)
+        for ev in demo.events[-8:]:
+            base = "dim" if ev.undone else "default"
+            stress_short = ev.stress.replace("memory", "mem").replace("storage", "sto")
+            attr = ev.attribution + ("  [undone]" if ev.undone else "")
+            attr_lines = textwrap.wrap(attr, width=attr_w, break_long_words=True) or [""]
+            out.append([
+                Seg(f"{ev.id:>2}  ", "dim" if ev.undone else "accent"),
+                Seg(f"{fmt_time_dec(ev.t):<8} ", base),
+                Seg(f"{ev.source[:7]:<7} ", "dim" if ev.undone else "good"),
+                Seg(f"{ev.phase[:phase_w]:<{phase_w}} ", base),
+                Seg(f"{stress_short[:stress_w]:<{stress_w}} ", "dim" if ev.undone else "warn"),
+                Seg(attr_lines[0], base),
+            ])
+            for extra in attr_lines[1:]:
+                out.append([Seg(cont_indent, "dim"), Seg(extra, base)])
+    else:
+        phase_w = max(12, w - 24)
+        for ev in demo.events[-8:]:
+            base = "dim" if ev.undone else "default"
+            stress_short = ev.stress.replace("memory", "mem").replace("storage", "sto")
+            out.append([
+                Seg(f"{ev.id:>2}  ", "dim" if ev.undone else "accent"),
+                Seg(f"{fmt_time_dec(ev.t):<8} ", base),
+                Seg(f"{ev.source[:7]:<7} ", "dim" if ev.undone else "good"),
+                Seg(f"{ev.phase[:phase_w]:<{phase_w}} ", base),
+                Seg(stress_short, "dim" if ev.undone else "warn"),
+            ])
+            out.append([
+                Seg("     → ", "dim"),
+                Seg(ev.attribution + ("  [undone]" if ev.undone else ""), base),
+            ])
     if not demo.events:
         out.append([Seg("no cutouts reported", "dim")])
 
@@ -752,16 +772,17 @@ def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
 
 
 def pane_sizes(width: int, height: int) -> tuple[int, int, int, int]:
-    """Return (left_w, center_w, right_w, body_h) for the three-pane body."""
+    """Return (top_h, bottom_h, analysis_w, control_w).
+
+    At the 160x50 target: top status/event stream is full-width 160x14,
+    the bottom row is split into analysis 117x33 and control 43x33.
+    """
     body_h = height - 3  # three header rows
-    right_w = max(30, min(44, int(width * 0.23)))
-    left_w = max(32, min(58, int(width * 0.28)))
-    center_w = width - left_w - right_w
-    if center_w < 44:
-        center_w = 44
-        left_w = max(28, width - center_w - right_w)
-        right_w = width - left_w - center_w
-    return left_w, center_w, right_w, body_h
+    top_h = max(8, min(16, int(round(body_h * 0.30))))
+    bottom_h = body_h - top_h
+    control_w = max(34, min(48, int(round(width * 0.27))))
+    analysis_w = width - control_w
+    return top_h, bottom_h, analysis_w, control_w
 
 
 def compose_frame(demo: DemoState, width: int, height: int, *,
@@ -774,47 +795,46 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
         return [pad_segments(r, width) for r in rows]
 
     header = build_header(demo, width, frozen)
-    left_w, center_w, right_w, body_h = pane_sizes(width, height)
+    top_h, bottom_h, analysis_w, control_w = pane_sizes(width, height)
 
-    # --- left pane: status log ---
-    inner_left_w = left_w - 2
-    inner_left_h = body_h - 2
-    wrapped_all: list[Seg] = build_status_lines(demo, inner_left_w)
-    # build_status_lines returns one pre-wrapped visual row per Seg
-    rows_left: list[list[Seg]] = [[s] for s in wrapped_all]
+    # --- top pane: full-width status / event stream ---
+    inner_top_w = width - 2
+    inner_top_h = top_h - 2
+    wrapped_all: list[Seg] = build_status_lines(demo, inner_top_w)
+    rows_top: list[list[Seg]] = [[s] for s in wrapped_all]
     if log_follow:
-        visible_left = rows_left[-inner_left_h:] if len(rows_left) > inner_left_h else rows_left
-        badge_left = "follow:on"
+        visible_top = rows_top[-inner_top_h:] if len(rows_top) > inner_top_h else rows_top
+        badge_top = "follow:on"
     else:
-        max_scroll = max(0, len(rows_left) - inner_left_h)
+        max_scroll = max(0, len(rows_top) - inner_top_h)
         sc = max(0, min(log_scroll, max_scroll))
-        end = len(rows_left) - sc
-        start = max(0, end - inner_left_h)
-        visible_left = rows_left[start:end]
-        badge_left = f"scroll -{sc}"
-    left_box = make_box("STATUS — event stream", visible_left, left_w, body_h,
-                        focused=(focus == "status"), badge=badge_left)
+        end = len(rows_top) - sc
+        start = max(0, end - inner_top_h)
+        visible_top = rows_top[start:end]
+        badge_top = f"scroll -{sc}"
+    status_box = make_box("STATUS — event stream", visible_top, width, top_h,
+                          focused=(focus == "status"), badge=badge_top)
 
-    # --- center pane: analysis ---
-    inner_center_w = center_w - 2
-    center_lines = build_center_lines(demo, inner_center_w)
-    center_scroll = max(0, min(center_scroll, max(0, len(center_lines) - (body_h - 2))))
-    if center_scroll > 0:
-        center_lines = center_lines[center_scroll:]
-    badge_center = "scroll " + str(center_scroll) if center_scroll > 0 else ""
-    center_box = make_box("ANALYSIS — telemetry / thresholds / events", center_lines,
-                          center_w, body_h, focused=(focus == "analysis"), badge=badge_center)
+    # --- bottom-left pane: analysis ---
+    inner_analysis_w = analysis_w - 2
+    analysis_lines = build_center_lines(demo, inner_analysis_w)
+    analysis_scroll = max(0, min(center_scroll, max(0, len(analysis_lines) - (bottom_h - 2))))
+    if analysis_scroll > 0:
+        analysis_lines = analysis_lines[analysis_scroll:]
+    badge_analysis = "scroll " + str(analysis_scroll) if analysis_scroll > 0 else ""
+    analysis_box = make_box("ANALYSIS — telemetry / thresholds / events", analysis_lines,
+                            analysis_w, bottom_h, focused=(focus == "analysis"), badge=badge_analysis)
 
-    # --- right pane: control console ---
-    control_lines = build_control_lines(demo, right_w - 2, command_mode=command_mode,
+    # --- bottom-right pane: control console ---
+    control_lines = build_control_lines(demo, control_w - 2, command_mode=command_mode,
                                         command_text=command_text, message=message,
                                         frozen=frozen, stop_armed=stop_armed)
-    right_box = make_box("CONTROL", control_lines, right_w, body_h,
-                         focused=command_mode, badge="keys" if not command_mode else "input")
+    control_box = make_box("CONTROL", control_lines, control_w, bottom_h,
+                           focused=command_mode, badge="keys" if not command_mode else "input")
 
-    body: list[list[Seg]] = []
-    for y in range(body_h):
-        row = left_box[y] + center_box[y] + right_box[y]
+    body: list[list[Seg]] = list(status_box)
+    for y in range(bottom_h):
+        row = analysis_box[y] + control_box[y]
         body.append(pad_segments(row, width))
     return header + body
 
@@ -1106,10 +1126,10 @@ class AppState:
 
     def _handle_scroll(self, ch: int) -> None:
         page = 10
-        left_w, center_w, _right_w, body_h = pane_sizes(self.view_w, self.view_h)
+        top_h, bottom_h, analysis_w, _control_w = pane_sizes(self.view_w, self.view_h)
         if self.focus == "status":
-            wrapped = build_status_lines(self.demo, left_w - 2) if self.view_w >= MIN_W and self.view_h >= MIN_H else []
-            max_scroll = max(0, len(wrapped) - (body_h - 2))
+            wrapped = build_status_lines(self.demo, self.view_w - 2) if self.view_w >= MIN_W and self.view_h >= MIN_H else []
+            max_scroll = max(0, len(wrapped) - (top_h - 2))
             if ch == curses.KEY_UP:
                 self.log_follow = False
                 self.log_scroll = min(max_scroll, self.log_scroll + 1)
@@ -1131,8 +1151,8 @@ class AppState:
                 self.log_follow = True
                 self.log_scroll = 0
         else:
-            content_h = len(build_center_lines(self.demo, center_w - 2)) if self.view_w >= MIN_W and self.view_h >= MIN_H else 0
-            max_scroll = max(0, content_h - (body_h - 2))
+            content_h = len(build_center_lines(self.demo, analysis_w - 2)) if self.view_w >= MIN_W and self.view_h >= MIN_H else 0
+            max_scroll = max(0, content_h - (bottom_h - 2))
             if ch == curses.KEY_UP:
                 self.center_scroll = max(0, self.center_scroll - 1)
             elif ch == curses.KEY_DOWN:
