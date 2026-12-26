@@ -31,6 +31,29 @@ from dataclasses import dataclass, field
 
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
+
+# Nerd Font (Font Awesome) icon glyphs — single-cell in a Nerd Font terminal.
+I_TERM = "\uf120"
+I_LIST = "\uf03a"
+I_CHART = "\uf080"
+I_COGS = "\uf085"
+I_WARN = "\uf071"
+I_OK = "\uf058"
+I_GAP = "\uf05b"
+I_BOLT = "\uf0e7"
+I_CHIP = "\uf2db"
+I_TEMP = "\uf2c9"
+I_DISK = "\uf0a0"
+I_VOL = "\uf028"
+I_HEART = "\uf21e"
+I_HAND = "\uf0a4"
+I_PAUSE = "\uf04c"
+I_PLAY = "\uf04b"
+I_STOP = "\uf04d"
+I_KEYB = "\uf11c"
+I_SLIDER = "\uf1de"
+I_FLAG = "\uf024"
+I_CLOCK = "\uf017"
 # Terminal key auto-repeat arrives as a tight stream of identical characters. We accept the
 # first press and ignore further presses that follow the previous one faster than this gap,
 # until the key has been released long enough for the next press to count as deliberate.
@@ -135,6 +158,19 @@ class EventRec:
 
 
 @dataclass
+class AudioStopRec:
+    id: int
+    t_start: float
+    t_end: float | None
+    phase: str
+    stress: str
+    recovered: bool = False
+
+    def duration(self, now_elapsed: float) -> float:
+        return ((self.t_end if self.t_end is not None else now_elapsed) - self.t_start)
+
+
+@dataclass
 class GapRec:
     t: float
     duration_ms: int
@@ -212,6 +248,7 @@ class DemoState:
                          "in progress · not reproduced up to 85%"),
         ]
         self._next_event_id = 5
+        self.audio_stops: list[AudioStopRec] = []
 
         self.log: list[LogEntry] = []
         self._seed_log()
@@ -434,6 +471,42 @@ class DemoState:
                 return True
         return False
 
+    @property
+    def active_audio_stop(self) -> AudioStopRec | None:
+        for rec in reversed(self.audio_stops):
+            if rec.t_end is None:
+                return rec
+        return None
+
+    @property
+    def audio_is_stopped(self) -> bool:
+        return self.active_audio_stop is not None
+
+    def mark_audio_stopped(self) -> str:
+        """` , ` — audio has stopped. Returns '' on success or a short reason."""
+        if not self.running:
+            return "run is not active"
+        if self.audio_is_stopped:
+            return "audio is already marked stopped — press . when it returns"
+        rec = AudioStopRec(len(self.audio_stops) + 1, self.elapsed, None,
+                           self.phase_title, self.stress_text())
+        self.audio_stops.append(rec)
+        self.add_log("EVENT", "host", f"audio STOPPED (,) · {self.stress_text()} · phase: {self.phase_title}")
+        return ""
+
+    def mark_audio_continued(self) -> str:
+        """` . ` — audio has continued. Returns '' on success or a short reason."""
+        if not self.running:
+            return "run is not active"
+        rec = self.active_audio_stop
+        if rec is None:
+            return "audio is not marked stopped — press , first"
+        rec.t_end = self.elapsed
+        rec.recovered = True
+        dur = rec.duration(self.elapsed)
+        self.add_log("EVENT", "host", f"audio CONTINUED (.) after {dur:.1f} s · recovered (stop S{rec.id} closed)")
+        return ""
+
     def stop_run(self, reason: str = "user_stop") -> None:
         if not self.running:
             return
@@ -518,7 +591,7 @@ def build_status_lines(demo: DemoState, inner_w: int) -> list[Seg]:
     return lines
 
 
-def build_center_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
+def build_analysis_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     out: list[list[Seg]] = []
     w = max(40, inner_w)
 
@@ -529,52 +602,60 @@ def build_center_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         out.append(segs)
 
     # --- live telemetry -----------------------------------------------------
-    section("LIVE TELEMETRY", "1 Hz telemetry · 1 Hz probe (demo values)")
+    section(f" {I_CHART} LIVE TELEMETRY", "1 Hz telemetry · 1 Hz probe (demo values)")
 
-    # label 13 + spark + 2 + value 13 + detail <= 36 at the 160-col target
-    spark_w = max(6, min(24, w - 64))
+    # label 14 + spark + 2 + value 13 + detail
+    spark_w = max(6, min(26, w - 67))
 
     def metric_row(label: str, values: list[float], value: str, detail: str,
                    vstyle: str = "default", sstyle: str = "accent") -> None:
-        row: list[Seg] = [Seg(f"{label:<12} ", "dim")]
+        row: list[Seg] = [Seg(f"{label:<13} ", "dim")]
         row += sparkline(values, spark_w, sstyle)
-        row += [Seg("  "), Seg(f"{value:<12} ", vstyle), Seg(detail, "dim")]
+        row += [Seg("  "), Seg(f"{value:<12}  ", vstyle), Seg(detail, "dim")]
         out.append(row)
 
     cpu_style = "warn" if demo.cpu_now > 85 else "default"
-    metric_row("CPU (app)", demo.cpu_hist, f"{demo.cpu_now:.0f} %",
+    metric_row(f" {I_BOLT} CPU (app)", demo.cpu_hist, f"{demo.cpu_now:.0f} %",
                f"freq {demo.freq_now:.0f}% · {1 if demo.intensities.get('cpu', 0) > 1 else 0} worker",
                cpu_style, "accent")
 
     mem_style = "warn" if demo.mem_now < 600 else "default"
-    metric_row("MemAvailable", demo.mem_hist, f"{demo.mem_now} MB",
-               "floor 450 · swap 1.3/2.0 GB",
+    metric_row(f" {I_CHIP} Memory", demo.mem_hist, f"{demo.mem_now} MB",
+               "available · floor 450 · swap 1.3/2.0 GB",
                mem_style, "magenta")
 
     zone_style = "warn" if demo.zone_now >= 76 else "default"
-    metric_row("SoC zone", demo.zone_hist, f"{demo.zone_now:.1f}°C",
+    metric_row(f" {I_TEMP} SoC zone", demo.zone_hist, f"{demo.zone_now:.1f}°C",
                f"limit 80 · batt {demo.batt_now:.1f}°C {demo.batt_pct}%",
                zone_style, "warn" if demo.zone_now >= 70 else "accent")
 
-    gap_txt = "gap active" if demo.gap_active else "no gap"
-    last_gap = f"last {demo.gaps[-1].duration_ms} ms @ {fmt_time_dec(demo.gaps[-1].t)}" if demo.gaps else "no gaps yet"
-    metric_row("App audio", demo.dbfs_hist, f"{demo.dbfs_now:.1f} dBFS",
-               f"{gap_txt} · {last_gap}",
-               "warn" if demo.gap_active else "default", "good")
+    if demo.audio_is_stopped:
+        st = demo.active_audio_stop
+        audio_detail = f"{I_PAUSE} SILENT {st.duration(demo.elapsed):.1f} s · waiting for '.'"
+        audio_val_style = "bad"
+        audio_spark_style = "bad"
+    else:
+        gap_txt = "gap active" if demo.gap_active else "no gap"
+        last_gap = f"last {demo.gaps[-1].duration_ms} ms @ {fmt_time_dec(demo.gaps[-1].t)}" if demo.gaps else "no gaps yet"
+        audio_detail = f"{gap_txt} · {last_gap}"
+        audio_val_style = "warn" if demo.gap_active else "default"
+        audio_spark_style = "good"
+    metric_row(f" {I_VOL} Audio", demo.dbfs_hist, f"{demo.dbfs_now:.1f} dBFS",
+               audio_detail, audio_val_style, audio_spark_style)
 
     beat_style = "warn" if demo.probe_last > 1.05 else "good"
-    metric_row("Probe beat", [v * 10.0 for v in demo.beat_hist], f"{demo.probe_last:.2f} s",
+    metric_row(f" {I_HEART} Probe", [v * 10.0 for v in demo.beat_hist], f"{demo.probe_last:.2f} s",
                f"max {demo.probe_max:.2f} s · buf {demo.probe_buffer:.0f}% · ur {demo.probe_underruns}",
                beat_style, beat_style)
 
-    metric_row("Storage", [], f"{demo.storage_free_mb / 1024:.1f} GB free",
+    metric_row(f" {I_DISK} Storage", [], f"{demo.storage_free_mb / 1024:.1f} GB free",
                f"io w {demo.io_w:.1f} / r {demo.io_r:.1f} MB",
                "default", "accent")
 
     out.append([])
 
     # --- thresholds ---------------------------------------------------------
-    section("THRESHOLDS", "levels 30-100% · confirm 2 · cells = hits/trials")
+    section(f" {I_SLIDER} THRESHOLDS", "levels 30-100% · confirm 2 · cells = hits/trials")
     hdr = [Seg(f"{'stressor':<9}", "dim")]
     for lvl in ("30", "50", "70", "85", "100"):
         hdr.append(Seg(f"{lvl:>5} ", "dim"))
@@ -606,7 +687,7 @@ def build_center_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     out.append([])
 
     # --- combinations -------------------------------------------------------
-    section("COMBINATIONS")
+    section(f" {I_COGS} COMBINATIONS")
     if not demo.combos:
         out.append([Seg("none yet — queued after staircases (fallback: max tested level)", "dim")])
     else:
@@ -614,24 +695,52 @@ def build_center_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
             st = "bad" if cut else "good"
             out.append([Seg(label, "default"), Seg("  " + detail, st)])
 
-    out.append([])
+    return out
 
-    # --- events & gaps ------------------------------------------------------
-    max_ev = 14 if len(out) + 2 < 46 else 8
-    section("CUTOUT EVENTS", f"{len(demo.active_events)} active / {len(demo.events)} total")
-    if w >= 76:
-        stress_w = 9
-        phase_w = min(38, max(18, w - 21 - stress_w - 24))
-        attr_w = max(16, w - 21 - phase_w - 1 - stress_w - 2)
-        out.append([Seg(f"{'#':>2}  {'time':<8} {'src':<7} {f'step':<{phase_w}} {f'stress':<{stress_w}} attribution", "dim")])
-        cont_indent = " " * (21 + phase_w + 1 + stress_w + 1)
-        for ev in demo.events[-max_ev:]:
+
+def _merged_events(demo: DemoState) -> list[tuple[float, str, object]]:
+    """Cutout events and audio-stop records on one chronological list."""
+    merged: list[tuple[float, str, object]] = []
+    for ev in demo.events:
+        merged.append((ev.t, "cutout", ev))
+    for rec in demo.audio_stops:
+        merged.append((rec.t_start, "audio_stop", rec))
+    merged.sort(key=lambda x: x[0])
+    return merged
+
+
+def build_events_lines(demo: DemoState, inner_w: int) -> tuple[list[list[Seg]], list[list[Seg]]]:
+    """Dedicated events pane: returns (fixed header lines, scrollable event rows)."""
+    w = max(40, inner_w)
+    merged = _merged_events(demo)
+    active_cut = len(demo.active_events)
+    stops = len(demo.audio_stops)
+    open_stop = demo.active_audio_stop
+    note = f"{active_cut} active / {len(demo.events)} cutouts · {stops} stop{'s' if stops != 1 else ''}"
+    if open_stop is not None:
+        note += f" · SILENT {open_stop.duration(demo.elapsed):.1f} s"
+    head = [[Seg("  " + note, "warn" if open_stop is not None else "dim")]]
+
+    stress_w = 9
+    phase_w = min(38, max(18, w - 22 - stress_w - 24))
+    attr_w = max(16, w - 22 - phase_w - 1 - stress_w - 2)
+    head.append([Seg(f"{'#':>3}  {'time':<8} {'src':<7} {f'step':<{phase_w}} {f'stress':<{stress_w}} attribution", "dim")])
+
+    rows: list[list[Seg]] = []
+    if not merged:
+        rows.append([Seg("no cutouts reported yet", "dim")])
+        return head, rows
+
+    cont_indent = " " * (22 + phase_w + 1 + stress_w + 1)
+    for _t, kind, obj in merged:
+        if kind == "cutout":
+            ev = obj  # type: EventRec
             base = "dim" if ev.undone else "default"
             stress_short = ev.stress.replace("memory", "mem").replace("storage", "sto")
             attr = ev.attribution + ("  [undone]" if ev.undone else "")
             attr_lines = textwrap.wrap(attr, width=attr_w, break_long_words=True) or [""]
-            out.append([
-                Seg(f"{ev.id:>2}  ", "dim" if ev.undone else "accent"),
+            rows.append([
+                Seg(f"{ev.id:>3}  ", "dim" if ev.undone else "accent"),
                 Seg(f"{fmt_time_dec(ev.t):<8} ", base),
                 Seg(f"{ev.source[:7]:<7} ", "dim" if ev.undone else "good"),
                 Seg(f"{ev.phase[:phase_w]:<{phase_w}} ", base),
@@ -639,40 +748,55 @@ def build_center_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
                 Seg(attr_lines[0], base),
             ])
             for extra in attr_lines[1:]:
-                out.append([Seg(cont_indent, "dim"), Seg(extra, base)])
-    else:
-        phase_w = max(12, w - 24)
-        for ev in demo.events[-max_ev:]:
-            base = "dim" if ev.undone else "default"
-            stress_short = ev.stress.replace("memory", "mem").replace("storage", "sto")
-            out.append([
-                Seg(f"{ev.id:>2}  ", "dim" if ev.undone else "accent"),
-                Seg(f"{fmt_time_dec(ev.t):<8} ", base),
-                Seg(f"{ev.source[:7]:<7} ", "dim" if ev.undone else "good"),
-                Seg(f"{ev.phase[:phase_w]:<{phase_w}} ", base),
-                Seg(stress_short, "dim" if ev.undone else "warn"),
+                rows.append([Seg(cont_indent, "dim"), Seg(extra, base)])
+        else:
+            rec = obj  # type: AudioStopRec
+            dur = rec.duration(demo.elapsed)
+            stress_short = rec.stress.replace("memory", "mem").replace("storage", "sto")
+            if rec.t_end is None:
+                if demo.running:
+                    attr = f"{I_PAUSE} audio STOPPED (,) — still silent ({dur:.1f} s)"
+                    base = "bad"
+                else:
+                    attr = f"{I_PAUSE} audio STOPPED (,) — still silent at run end ({dur:.1f} s)"
+                    base = "warn"
+            else:
+                attr = f"{I_PLAY} audio stopped (,) → continued (.) after {dur:.1f} s — recovered"
+                base = "good"
+            attr_lines = textwrap.wrap(attr, width=attr_w, break_long_words=True) or [""]
+            rows.append([
+                Seg(f"S{rec.id:<2}  ", "warn"),
+                Seg(f"{fmt_time_dec(rec.t_start):<8} ", "warn"),
+                Seg(f"{'host':<7} ", "good"),
+                Seg(f"{rec.phase[:phase_w]:<{phase_w}} ", "warn"),
+                Seg(f"{stress_short[:stress_w]:<{stress_w}} ", "warn"),
+                Seg(attr_lines[0], base),
             ])
-            out.append([
-                Seg("     → ", "dim"),
-                Seg(ev.attribution + ("  [undone]" if ev.undone else ""), base),
-            ])
-    if not demo.events:
-        out.append([Seg("no cutouts reported", "dim")])
+            for extra in attr_lines[1:]:
+                rows.append([Seg(cont_indent, "dim"), Seg(extra, base)])
+    return head, rows
 
-    out.append([])
-    section("OBJECTIVE GAPS", f"{len(demo.gaps)} detected")
+
+def build_gaps_readout_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
+    """Bottom-left pane: objective gaps and the provisional readout."""
+    out: list[list[Seg]] = []
+    w = max(40, inner_w)
+
+    out.append([Seg(f" {I_GAP} OBJECTIVE GAPS", "title"), Seg(f"  {len(demo.gaps)} detected", "dim")])
     if not demo.gaps:
         out.append([Seg("none detected", "dim")])
-    for g in demo.gaps[-8:]:
+    for g in demo.gaps[-4:]:
         out.append([
             Seg(f"{fmt_time_dec(g.t)}  ", "dim"),
             Seg(f"{g.duration_ms:>4} ms  ", "warn"),
             Seg(f"min {g.min_dbfs:.1f} dBFS  ", "dim"),
             Seg(g.phase, "default"),
         ])
+    if len(demo.gaps) > 4:
+        out.append([Seg(f"… {len(demo.gaps) - 4} more in run log", "dim")])
 
     out.append([])
-    section("READOUT", "provisional, derived from the current trial table")
+    out.append([Seg(f" {I_FLAG} READOUT", "title"), Seg("  provisional, from current trials", "dim")])
     confirmed = [r for r in demo.thresholds if r.confirmed]
     running = [r for r in demo.thresholds if not r.confirmed and "in progress" in r.outcome]
     parts: list[Seg] = []
@@ -680,9 +804,22 @@ def build_center_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         parts.append(Seg("reproducible: " + ", ".join(f"{DISPLAY[r.stressor]} {r.outcome.split(' at ')[1].split(' (')[0]}" for r in confirmed) + "   ", "good"))
     if running:
         parts.append(Seg("in progress: " + ", ".join(DISPLAY[r.stressor] for r in running) + "   ", "accent"))
-    parts.append(Seg(f"objective gaps: {len(demo.gaps)} ({demo.gaps[-1].duration_ms} ms last)   " if demo.gaps else "objective gaps: 0   ", "warn" if demo.gaps else "dim"))
-    parts.append(Seg(f"tap events: {len(demo.active_events)} active / {len(demo.events)} total", "dim"))
-    out.append(parts)
+    if parts:
+        out.append(parts)
+    stops = demo.audio_stops
+    if stops:
+        last = stops[-1]
+        dur = last.duration(demo.elapsed)
+        rec_txt = "recovered" if last.recovered else ("ongoing" if last.t_end is None and demo.running else "unrecovered")
+        stop_seg = Seg(f"audio stops: {len(stops)} (last {dur:.1f} s, {rec_txt})   ", "good" if last.recovered else "warn")
+    else:
+        stop_seg = Seg("audio stops: 0   ", "dim")
+    line2: list[Seg] = [
+        stop_seg,
+        Seg(f"objective gaps: {len(demo.gaps)} ({demo.gaps[-1].duration_ms} ms last)   " if demo.gaps else "objective gaps: 0   ", "warn" if demo.gaps else "dim"),
+        Seg(f"cutouts: {len(demo.active_events)} active / {len(demo.events)} total", "dim"),
+    ]
+    out.append(line2)
     return out
 
 
@@ -697,9 +834,11 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     def head(t: str) -> None:
         out.append([Seg(t, "title")])
 
-    head("RUN")
+    head(f"{I_PLAY} RUN")
     if demo.running:
         key("space", "report cutout")
+        key(",", "audio has stopped")
+        key(".", "audio has continued")
         key("u", "undo last cutout")
         key("s", "stop run" + (" — press s again!" if stop_armed else " (2 taps)"),
             "warn" if stop_armed else "default")
@@ -712,15 +851,15 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     key("n", "add note (command)")
     key(":", "command line")
     out.append([])
-    head("VIEW")
-    key("tab", "switch pane focus")
+    head(f"{I_COGS} VIEW")
+    key("tab", "cycle status/analysis/events")
     key("↑ ↓", "scroll focused pane")
     key("pgup/pgdn", "page scroll")
     key("g / G", "top / follow end")
     key("?", "all keys")
     key("q", "quit TUI" + (" (2 taps)" if demo.running else ""))
     out.append([])
-    head("COMMAND")
+    head(f"{I_TERM} COMMAND")
     if command_mode:
         out.append([Seg("> ", "accent"), Seg(command_text + "▌", "default")])
     else:
@@ -730,7 +869,7 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     else:
         out.append([Seg("", "dim")])
     out.append([])
-    head("UP NEXT")
+    head(f"{I_CLOCK} UP NEXT")
     if demo.running and demo.step_idx + 1 < len(demo.steps):
         for i, st in enumerate(demo.steps[demo.step_idx + 1: demo.step_idx + 4]):
             marker = "then " if i == 0 else "     "
@@ -744,14 +883,14 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     else:
         out.append([Seg("  " + ("run finished — press r to restart" if demo.finished else "idle"), "dim")])
     out.append([])
-    head("HISTORY")
+    head(f"{I_LIST} HISTORY")
     if history:
         for h in history[-3:]:
             out.append([Seg("  : ", "dim"), Seg(h[:max(10, inner_w - 4)], "dim")])
     else:
         out.append([Seg("  no commands yet", "dim")])
     out.append([])
-    head("STATUS")
+    head(f"{I_HEART} STATUS")
     state = "running" if demo.running else ("finished" if demo.finished else "idle")
     out.append([Seg("  state: ", "dim"), Seg(state, "good" if demo.running else "warn")])
     out.append([Seg("  button: ", "dim"), Seg("overlay (sim)", "default")])
@@ -763,9 +902,9 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
 def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
     # row 1 — identity bar
     demo_badge = "DEMO DATA — FICTITIOUS"
-    left = " heckler-tui 0.1.0-draft"
-    mid = f"  ·  {demo_badge}  ·  {demo.agent}"
-    right = f"  ·  {demo.device}"
+    left = f" {I_TERM} heckler-tui 0.1.0-draft"
+    mid = f"  ·  {I_WARN} {demo_badge}  ·  {I_COGS} {demo.agent}"
+    right = f"  ·  {I_CHIP} {demo.device}"
     row1 = pad_segments([Seg(left + mid + right, "bar")], width, "bar")
 
     # row 2 — run / phase summary
@@ -780,7 +919,7 @@ def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
         timing = demo.finish_reason or "stopped"
     parts = [
         ("", " "),
-        (state, "good" if demo.running else "warn"),
+        (f"{I_PLAY} {state}", "good" if demo.running else "warn"),
         ("  run ", "dim"), (demo.run_id, "default"),
         ("  │  ", "line"), (phase, "title"),
         ("  │  ", "line"), (timing, "default"),
@@ -789,8 +928,14 @@ def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
         ("  │  cutouts ", "dim"), (str(len(demo.active_events)), "good"),
         ("  │  gaps ", "dim"), (str(len(demo.gaps)), "warn" if demo.gaps else "dim"),
         ("  │  seed ", "dim"), ("4242", "default"),
-        ("  │  buttons ", "dim"), ("cutout + stop overlay", "default"),
     ]
+    if demo.audio_is_stopped:
+        st = demo.active_audio_stop
+        parts.append(("  │  ", "line"))
+        parts.append((f"{I_PAUSE} TARGET SILENT {st.duration(demo.elapsed):.1f} s", "bad"))
+    else:
+        parts.append(("  │  ", "line"))
+        parts.append((f"{I_VOL} playing", "good"))
     if demo.paused:
         parts.append(("  │  PAUSED", "warn"))
     if frozen:
@@ -798,15 +943,15 @@ def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
     row2 = pad_segments([Seg(t, s) for t, s in parts], width)
 
     # row 3 — vitals strip
-    safety = "safety OK"
+    safety = f"{I_OK} safety OK"
     vital = [
-        (" SoC ", "dim"), (f"{demo.zone_now:.1f}°C", "warn" if demo.zone_now >= 76 else "default"),
+        (f" {I_TEMP} SoC ", "dim"), (f"{demo.zone_now:.1f}°C", "warn" if demo.zone_now >= 76 else "default"),
         (" (limit 80)  │  batt ", "dim"), (f"{demo.batt_now:.1f}°C {demo.batt_pct}%", "default"),
-        ("  │  MemAvailable ", "dim"), (f"{demo.mem_now} MB", "warn" if demo.mem_now < 600 else "default"),
+        (f"  │  {I_CHIP} MemAvailable ", "dim"), (f"{demo.mem_now} MB", "warn" if demo.mem_now < 600 else "default"),
         ("  │  app CPU ", "dim"), (f"{demo.cpu_now:.0f}%", "default"),
-        ("  │  audio ", "dim"), (f"{demo.dbfs_now:.1f} dBFS", "default"),
+        (f"  │  {I_VOL} audio ", "dim"), (f"{demo.dbfs_now:.1f} dBFS", "default"),
         ("  │  capture ", "dim"), ("listening", "good"),
-        ("  │  probe ", "dim"),
+        (f"  │  {I_HEART} probe ", "dim"),
         (f"{demo.probe_last:.2f} s", "warn" if demo.probe_last > 1.05 else "good"),
         ("  │  ", "line"), (safety, "good"),
     ]
@@ -814,24 +959,39 @@ def build_header(demo: DemoState, width: int, frozen: bool) -> list[list[Seg]]:
     return [row1, row2, row3]
 
 
-def pane_sizes(width: int, height: int) -> tuple[int, int, int, int]:
-    """Return (top_h, bottom_h, analysis_w, control_w).
+def pane_sizes(width: int, height: int) -> tuple[int, int, int, int, int, int, int]:
+    """Return (top_h, bottom_h, control_w, left_w, analysis_h, events_h, gaps_h).
 
-    Target 200x70: header 3 rows, top status event stream 200x17,
-    bottom row analysis 150x50 left and control 50x50 right.
+    Target 200x70: header 3 rows; status stream 200x15 on top; below, the
+    left 150 columns stack ANALYSIS (22), CUTOUT EVENTS (16) and
+    GAPS & READOUT (14) while CONTROL fills the right 50x52.
     """
     body_h = height - 3  # three header rows
-    top_h = max(8, min(20, int(round(body_h * 0.26))))
-    top_h = min(top_h, max(8, body_h - 9))
+    top_h = max(8, min(16, int(round(body_h * 0.22))))
+    top_h = min(top_h, max(8, body_h - 12))
     bottom_h = body_h - top_h
     control_w = max(38, min(54, int(round(width * 0.25))))
-    analysis_w = width - control_w
-    return top_h, bottom_h, analysis_w, control_w
+    left_w = width - control_w
+
+    gaps_h = max(7, min(13, int(round(bottom_h * 0.27))))
+    analysis_h = max(9, min(22, int(round(bottom_h * 0.42))))
+    events_h = bottom_h - analysis_h - gaps_h
+    if events_h < 5:
+        events_h = 5
+        deficit = bottom_h - analysis_h - gaps_h - events_h
+        take_a = min(max(0, analysis_h - 9), deficit)
+        analysis_h -= take_a
+        deficit -= take_a
+        if deficit > 0:
+            gaps_h = max(7, gaps_h - deficit)
+        events_h = max(4, bottom_h - analysis_h - gaps_h)
+    return top_h, bottom_h, control_w, left_w, analysis_h, events_h, gaps_h
 
 
 def compose_frame(demo: DemoState, width: int, height: int, *,
                   focus: str = "status", log_follow: bool = True, log_scroll: int = 0,
-                  center_scroll: int = 0, command_mode: bool = False, command_text: str = "",
+                  center_scroll: int = 0, events_follow: bool = True, events_scroll: int = 0,
+                  command_mode: bool = False, command_text: str = "",
                   message: str = "", frozen: bool = False, stop_armed: bool = False,
                   history: list[str] | None = None) -> list[list[Seg]]:
     if width < MIN_W or height < MIN_H:
@@ -840,7 +1000,7 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
         return [pad_segments(r, width) for r in rows]
 
     header = build_header(demo, width, frozen)
-    top_h, bottom_h, analysis_w, control_w = pane_sizes(width, height)
+    top_h, bottom_h, control_w, left_w, analysis_h, events_h, gaps_h = pane_sizes(width, height)
 
     # --- top pane: full-width status / event stream ---
     inner_top_w = width - 2
@@ -857,29 +1017,53 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
         start = max(0, end - inner_top_h)
         visible_top = rows_top[start:end]
         badge_top = f"scroll -{sc}"
-    status_box = make_box("STATUS — event stream", visible_top, width, top_h,
+    status_box = make_box(f" {I_LIST} STATUS — event stream", visible_top, width, top_h,
                           focused=(focus == "status"), badge=badge_top)
 
-    # --- bottom-left pane: analysis ---
-    inner_analysis_w = analysis_w - 2
-    analysis_lines = build_center_lines(demo, inner_analysis_w)
-    analysis_scroll = max(0, min(center_scroll, max(0, len(analysis_lines) - (bottom_h - 2))))
+    # --- left column top: analysis (telemetry / thresholds / combinations) ---
+    inner_left_w = left_w - 2
+    analysis_lines = build_analysis_lines(demo, inner_left_w)
+    analysis_scroll = max(0, min(center_scroll, max(0, len(analysis_lines) - (analysis_h - 2))))
     if analysis_scroll > 0:
         analysis_lines = analysis_lines[analysis_scroll:]
     badge_analysis = "scroll " + str(analysis_scroll) if analysis_scroll > 0 else ""
-    analysis_box = make_box("ANALYSIS — telemetry / thresholds / events", analysis_lines,
-                            analysis_w, bottom_h, focused=(focus == "analysis"), badge=badge_analysis)
+    analysis_box = make_box(f" {I_CHART} ANALYSIS — telemetry / thresholds / combinations",
+                            analysis_lines, left_w, analysis_h,
+                            focused=(focus == "analysis"), badge=badge_analysis)
 
-    # --- bottom-right pane: control console ---
+    # --- left column middle: dedicated cutout events / audio stop window ---
+    ev_head, ev_rows = build_events_lines(demo, inner_left_w)
+    inner_ev_h = events_h - 2
+    body_cap = max(1, inner_ev_h - len(ev_head))
+    if events_follow:
+        visible_ev = ev_rows[-body_cap:] if len(ev_rows) > body_cap else ev_rows
+        badge_events = "follow:on"
+    else:
+        max_scroll = max(0, len(ev_rows) - body_cap)
+        sc = max(0, min(events_scroll, max_scroll))
+        end = len(ev_rows) - sc
+        visible_ev = ev_rows[max(0, end - body_cap):end]
+        badge_events = f"scroll -{sc}"
+    events_lines = ev_head + visible_ev
+    events_box = make_box(f" {I_HAND} EVENTS — cutouts / audio stop", events_lines, left_w, events_h,
+                          focused=(focus == "events"), badge=badge_events)
+
+    # --- left column bottom: objective gaps + readout (fixed at bottom-left) ---
+    gaps_lines = build_gaps_readout_lines(demo, inner_left_w)
+    gaps_box = make_box(f" {I_GAP} GAPS & READOUT", gaps_lines, left_w, gaps_h)
+
+    left_rows = analysis_box + events_box + gaps_box
+
+    # --- right column: control console ---
     control_lines = build_control_lines(demo, control_w - 2, command_mode=command_mode,
                                         command_text=command_text, message=message,
                                         frozen=frozen, stop_armed=stop_armed, history=history)
-    control_box = make_box("CONTROL", control_lines, control_w, bottom_h,
+    control_box = make_box(f" {I_KEYB} CONTROL", control_lines, control_w, bottom_h,
                            focused=command_mode, badge="keys" if not command_mode else "input")
 
     body: list[list[Seg]] = list(status_box)
     for y in range(bottom_h):
-        row = analysis_box[y] + control_box[y]
+        row = left_rows[y] + control_box[y]
         body.append(pad_segments(row, width))
     return header + body
 
@@ -889,52 +1073,94 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
 # ---------------------------------------------------------------------------
 
 class CursesAttr:
+    """Kanagawa Wave palette mapped onto 256-colour (or 8-colour) curses pairs.
+
+    Wave hex -> xterm-256 approximations:
+      sumiInk3 #1F1F28 = 235, fujiWhite #DCD7BA = 187, fujiGray #727169 = 242,
+      crystalBlue #7E9CD8 = 110, springGreen #98BB6C = 107, carpYellow #E6C384 = 186,
+      waveRed #C34043 = 167, crystalPurple #957FB8 = 140, surimiOrange #FFA066 = 215.
+    """
+
     def __init__(self) -> None:
-        self.colors = False
+        self.colors = 0
+        self.map: dict[str, int] = {}
+        self.default_attr = 0
 
     def init(self) -> None:
+        bold, dim, rev = curses.A_BOLD, curses.A_DIM, curses.A_REVERSE
+        self.map = {
+            "title": bold, "accent": bold, "good": 0, "warn": bold, "bad": bold,
+            "magenta": bold, "line": dim, "dim": dim, "default": 0, "bar": rev | bold,
+            "key": bold | rev, "orange": bold,
+        }
+        self.default_attr = self.map["default"]
         try:
-            if curses.has_colors():
-                curses.start_color()
-                try:
-                    curses.use_default_colors()
-                except curses.error:
-                    pass
-                curses.init_pair(1, curses.COLOR_CYAN, -1)
-                curses.init_pair(2, curses.COLOR_GREEN, -1)
-                curses.init_pair(3, curses.COLOR_YELLOW, -1)
-                curses.init_pair(4, curses.COLOR_RED, -1)
-                curses.init_pair(5, curses.COLOR_MAGENTA, -1)
-                curses.init_pair(6, curses.COLOR_WHITE, curses.COLOR_BLUE)
-                self.colors = True
+            if not curses.has_colors():
+                return
+            curses.start_color()
+            try:
+                curses.use_default_colors()
+            except curses.error:
+                pass
+            if curses.COLORS >= 256:
+                self.colors = 256
+                pairs = {
+                    "default": (187, 235),  # fujiWhite on sumiInk3
+                    "title": (110, 235),    # crystalBlue
+                    "accent": (110, 235),
+                    "good": (107, 235),     # springGreen
+                    "warn": (186, 235),     # carpYellow
+                    "bad": (167, 235),      # waveRed
+                    "magenta": (140, 235),  # crystalPurple
+                    "line": (240, 235),     # soft border
+                    "dim": (242, 235),      # fujiGray
+                    "bar": (187, 237),      # fujiWhite on waveBlue panel
+                    "key": (215, 235),      # surimiOrange keys
+                    "orange": (215, 235),
+                }
+                flags = {"title": bold, "bad": bold, "bar": bold, "key": bold}
+                for idx, (style, (fg, bg)) in enumerate(pairs.items(), start=1):
+                    curses.init_pair(idx, fg, bg)
+                    self.map[style] = curses.color_pair(idx) | flags.get(style, 0)
+            else:
+                self.colors = 8
+                pairs8 = {
+                    "default": (curses.COLOR_WHITE, -1),
+                    "title": (curses.COLOR_CYAN, -1),
+                    "accent": (curses.COLOR_CYAN, -1),
+                    "good": (curses.COLOR_GREEN, -1),
+                    "warn": (curses.COLOR_YELLOW, -1),
+                    "bad": (curses.COLOR_RED, -1),
+                    "magenta": (curses.COLOR_MAGENTA, -1),
+                    "line": (curses.COLOR_BLUE, -1),
+                    "dim": (curses.COLOR_WHITE, -1),
+                    "bar": (curses.COLOR_WHITE, curses.COLOR_BLUE),
+                    "key": (curses.COLOR_YELLOW, -1),
+                    "orange": (curses.COLOR_YELLOW, -1),
+                }
+                flags = {"title": bold, "bad": bold, "bar": bold, "key": bold, "line": dim, "dim": dim}
+                for idx, (style, (fg, bg)) in enumerate(pairs8.items(), start=1):
+                    curses.init_pair(idx, fg, bg)
+                    self.map[style] = curses.color_pair(idx) | flags.get(style, 0)
+            self.default_attr = self.map["default"]
         except curses.error:
-            self.colors = False
+            self.colors = 0
+            self.map = {
+                "title": bold, "accent": bold, "good": 0, "warn": bold, "bad": bold,
+                "magenta": bold, "line": dim, "dim": dim, "default": 0, "bar": rev | bold,
+                "key": bold | rev, "orange": bold,
+            }
+            self.default_attr = 0
 
     def for_style(self, style: str) -> int:
-        bold, dim, rev = curses.A_BOLD, curses.A_DIM, curses.A_REVERSE
-        if not self.colors:
-            return {
-                "title": bold, "accent": bold, "good": 0, "warn": bold, "bad": bold,
-                "magenta": bold, "line": dim, "dim": dim, "default": 0, "bar": rev | bold, "key": bold | rev,
-            }.get(style, 0)
-        return {
-            "default": 0,
-            "title": curses.color_pair(1) | bold,
-            "accent": curses.color_pair(1),
-            "good": curses.color_pair(2) | bold,
-            "warn": curses.color_pair(3),
-            "bad": curses.color_pair(4) | bold,
-            "magenta": curses.color_pair(5),
-            "line": curses.color_pair(1) | dim,
-            "dim": dim,
-            "bar": curses.color_pair(6) | bold,
-            "key": curses.color_pair(1) | bold,
-        }.get(style, 0)
+        return self.map.get(style, self.default_attr)
 
 
 HELP_SECTIONS = [
     ("RUN", [
         ("space", "report a simulated cutout at the current moment"),
+        (",", "audio has stopped — opens a silence interval (start time)"),
+        (".", "audio has continued — closes the interval and measures duration"),
         ("u", "undo the last active cutout"),
         ("s  s", "stop the run (second press within 2 s confirms)"),
         ("r", "restart the demo after it has finished"),
@@ -944,7 +1170,7 @@ HELP_SECTIONS = [
         ("n", "open the command line prefilled with 'note '"),
     ]),
     ("VIEW", [
-        ("tab", "switch focus between status log and analysis"),
+        ("tab", "cycle focus: status → analysis → cutout events"),
         ("↑ / ↓", "scroll the focused pane by one line"),
         ("pgup/pgdn", "scroll the focused pane by one page"),
         ("g / G", "jump to top / follow end (status pane)"),
@@ -982,6 +1208,10 @@ def draw_help(stdscr: curses.window, attrs: CursesAttr, height: int, width: int)
     except curses.error:
         return
     win.erase()
+    try:
+        win.bkgd(" ", attrs.for_style("default"))
+    except curses.error:
+        pass
     try:
         win.attron(attrs.for_style("title"))
         win.box()
@@ -1061,6 +1291,10 @@ def draw_key_test(stdscr: curses.window, attrs: CursesAttr, app: AppState,
         return
     win.erase()
     try:
+        win.bkgd(" ", attrs.for_style("default"))
+    except curses.error:
+        pass
+    try:
         win.attron(attrs.for_style("title"))
         win.box()
         win.attroff(attrs.for_style("title"))
@@ -1091,6 +1325,10 @@ def run_curses(demo: DemoState, start_key_test: bool = False) -> None:
         stdscr.timeout(120)
         attrs = CursesAttr()
         attrs.init()
+        try:
+            stdscr.bkgd(" ", attrs.for_style("default"))
+        except curses.error:
+            pass
 
         app = AppState(demo)
         if start_key_test:
@@ -1113,6 +1351,7 @@ def run_curses(demo: DemoState, start_key_test: bool = False) -> None:
                     display_demo, width, height,
                     focus=app.focus, log_follow=app.log_follow, log_scroll=app.log_scroll,
                     center_scroll=app.center_scroll,
+                    events_follow=app.events_follow, events_scroll=app.events_scroll,
                     command_mode=app.command_mode, command_text=app.command_text,
                     message=app.message, frozen=app.frozen,
                     stop_armed=(now - app.stop_armed_at < 2.0) if app.stop_armed_at else False,
@@ -1163,6 +1402,8 @@ class AppState:
         self.log_follow = True
         self.log_scroll = 0
         self.center_scroll = 0
+        self.events_follow = True
+        self.events_scroll = 0
         self.command_mode = False
         self.command_text = ""
         self.message = ""
@@ -1219,6 +1460,16 @@ class AppState:
                 self.set_msg("cutout logged (simulated)")
             else:
                 self.set_msg("run is not active")
+        elif ch == ord(","):
+            err = self.demo.mark_audio_stopped()
+            self.set_msg(err if err else f"{I_PAUSE} audio stop marked — press '.' when audio returns")
+        elif ch == ord("."):
+            err = self.demo.mark_audio_continued()
+            if err:
+                self.set_msg(err)
+            else:
+                rec = self.demo.audio_stops[-1]
+                self.set_msg(f"{I_PLAY} audio resumed after {rec.duration(self.demo.elapsed):.1f} s — stop closed")
         elif ch == ord("u"):
             if self.demo.undo():
                 self.set_msg("last cutout undone")
@@ -1255,7 +1506,7 @@ class AppState:
             self.command_mode = True
             self.command_text = ""
         elif ch == ord("\t"):
-            self.focus = "analysis" if self.focus == "status" else "status"
+            self._cycle_focus(forward=True)
         elif ch == ord("?"):
             self.show_help = True
         elif ch == ord("t"):
@@ -1266,6 +1517,8 @@ class AppState:
                 self.demo = DemoState()
                 self.frozen = False
                 self.frozen_snapshot = None
+                self.events_follow = True
+                self.events_scroll = 0
                 self.log_follow = True
                 self.log_scroll = 0
                 self.center_scroll = 0
@@ -1281,15 +1534,24 @@ class AppState:
             else:
                 return True
         elif ch == curses.KEY_BTAB:
-            self.focus = "analysis" if self.focus == "status" else "status"
+            self._cycle_focus(forward=False)
         elif ch in (curses.KEY_UP, curses.KEY_DOWN, curses.KEY_PPAGE, curses.KEY_NPAGE,
                     curses.KEY_HOME, curses.KEY_END, ord("g"), ord("G")):
             self._handle_scroll(ch)
         return False
 
+    def _cycle_focus(self, forward: bool = True) -> None:
+        order = ["status", "analysis", "events"]
+        try:
+            i = order.index(self.focus)
+        except ValueError:
+            i = 0
+        self.focus = order[(i + (1 if forward else -1)) % len(order)]
+        self.set_msg(f"focus: {self.focus}")
+
     def _handle_scroll(self, ch: int) -> None:
         page = 10
-        top_h, bottom_h, analysis_w, _control_w = pane_sizes(self.view_w, self.view_h)
+        top_h, bottom_h, _control_w, left_w, analysis_h, events_h, _gaps_h = pane_sizes(self.view_w, self.view_h)
         if self.focus == "status":
             wrapped = build_status_lines(self.demo, self.view_w - 2) if self.view_w >= MIN_W and self.view_h >= MIN_H else []
             max_scroll = max(0, len(wrapped) - (top_h - 2))
@@ -1313,9 +1575,9 @@ class AppState:
             elif ch in (curses.KEY_END, ord("G")):
                 self.log_follow = True
                 self.log_scroll = 0
-        else:
-            content_h = len(build_center_lines(self.demo, analysis_w - 2)) if self.view_w >= MIN_W and self.view_h >= MIN_H else 0
-            max_scroll = max(0, content_h - (bottom_h - 2))
+        elif self.focus == "analysis":
+            content_h = len(build_analysis_lines(self.demo, left_w - 2)) if self.view_w >= MIN_W and self.view_h >= MIN_H else 0
+            max_scroll = max(0, content_h - (analysis_h - 2))
             if ch == curses.KEY_UP:
                 self.center_scroll = max(0, self.center_scroll - 1)
             elif ch == curses.KEY_DOWN:
@@ -1328,6 +1590,30 @@ class AppState:
                 self.center_scroll = 0
             elif ch in (curses.KEY_END, ord("G")):
                 self.center_scroll = max_scroll
+        elif self.focus == "events":
+            head, rows = build_events_lines(self.demo, left_w - 2) if self.view_w >= MIN_W and self.view_h >= MIN_H else ([], [])
+            body_cap = max(1, (events_h - 2) - len(head))
+            max_scroll = max(0, len(rows) - body_cap)
+            if ch == curses.KEY_UP:
+                self.events_follow = False
+                self.events_scroll = min(max_scroll, self.events_scroll + 1)
+            elif ch == curses.KEY_DOWN:
+                self.events_scroll = max(0, self.events_scroll - 1)
+                if self.events_scroll == 0:
+                    self.events_follow = True
+            elif ch == curses.KEY_PPAGE:
+                self.events_follow = False
+                self.events_scroll = min(max_scroll, self.events_scroll + page)
+            elif ch == curses.KEY_NPAGE:
+                self.events_scroll = max(0, self.events_scroll - page)
+                if self.events_scroll == 0:
+                    self.events_follow = True
+            elif ch in (curses.KEY_HOME, ord("g")):
+                self.events_follow = False
+                self.events_scroll = max_scroll
+            elif ch in (curses.KEY_END, ord("G")):
+                self.events_follow = True
+                self.events_scroll = 0
 
     def _handle_command_key(self, ch: int) -> None:
         if ch in (10, 13, curses.KEY_ENTER):
@@ -1402,6 +1688,8 @@ class AppState:
                 self.demo = DemoState()
                 self.frozen = False
                 self.frozen_snapshot = None
+                self.events_follow = True
+                self.events_scroll = 0
                 self.log_follow = True
                 self.log_scroll = 0
                 self.center_scroll = 0

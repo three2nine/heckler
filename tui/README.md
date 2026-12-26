@@ -41,25 +41,42 @@ the panel; no cutouts are logged while it is open.
 
 ```
 ┌ header 1: identity ─ heckler-tui version · DEMO badge · heckler-agent · device ─────────┐
-├ header 2: run id · mode · phase title · dwell · elapsed/budget · cutouts · gaps ────────┤
+├ header 2: run id · mode · phase · dwell · elapsed/budget · cutouts · gaps · audio state ┤
 ├ header 3: SoC/battery · MemAvailable · app CPU · audio dBFS · capture · probe · safety ┤
 │ STATUS — event stream (full width, one log line per row, follow/scroll)                 │
 ├──────────────────────────────────────────────────────────────┬───────────────────────────┤
-│ ANALYSIS — telemetry / thresholds / events                  │ CONTROL — keys           │
-│ live sparklines, threshold matrix, combinations,            │ contextual hotkeys,      │
-│ cutout events (one line each), objective gaps               │ command line, status     │
+│ ANALYSIS — telemetry / thresholds / combinations            │ CONTROL — keys           │
+├──────────────────────────────────────────────────────────────┤ contextual hotkeys,      │
+│ EVENTS — cutout events + audio stop records (own window,    │ command line, UP NEXT,   │
+│ fixed height, scrolls/follows newest, never pushes below)   │ history, status           │
+├──────────────────────────────────────────────────────────────┤                           │
+│ GAPS & READOUT — objective gaps + provisional readout       │                           │
+│ (own window, pinned to the bottom-left)                     │                           │
 └──────────────────────────────────────────────────────────────┴───────────────────────────┘
 ```
 
-At 200x70: header 3 rows, status stream 200x17 on top, bottom row
-analysis 150x50 left and control 50x50 right. The wider analysis pane adds a
-provisional READOUT line; the control pane lists the next queued steps.
+At 200x70: header 3 rows; status stream 200x15 on top; below, the left 150
+columns stack ANALYSIS (22), EVENTS (16) and GAPS & READOUT (14); CONTROL
+fills the right 50x52. Adding cutout or stop events scrolls inside the EVENTS
+window only — the gaps/readout window stays pinned at the bottom-left.
+
+## Look and theme
+
+- Nerd Font icon glyphs throughout (requires a Nerd Font such as JetBrains
+  Mono Nerd Font; layout still works without it, icons just show as boxes).
+- **Kanagawa Wave** palette mapped to 256-colour curses pairs (sumiInk3
+  background, fujiWhite text, crystalBlue accent, springGreen good, carpYellow
+  warn, waveRed bad, crystalPurple memory, surimiOrange keys). Falls back to
+  8-colour approximations on limited terminals; plain-text snapshot has no
+  colour.
 
 ## Demo keys
 
 | key | action |
 |---|---|
 | `space` | report a simulated cutout at the current moment (held-key auto-repeat is suppressed by arrival cadence; no timed lockout for deliberate presses) |
+| `,` | audio has stopped — opens a silence interval at the current moment |
+| `.` | audio has continued — closes the interval and records its duration (unrecovered at run end if never pressed) |
 | `u` | undo the last active cutout |
 | `s` `s` | stop the run (second press within 2 s confirms) |
 | `r` | restart the demo after it has finished |
@@ -67,9 +84,9 @@ provisional READOUT line; the control pane lists the next queued steps.
 | `f` | freeze / unfreeze the live view (demo keeps running underneath) |
 | `n` | open the command line prefilled with `note ` |
 | `:` or `/` | open the command line |
-| `tab` | switch focus between status log and analysis |
+| `tab` | cycle focus status → analysis → events |
 | arrows / PgUp / PgDn | scroll the focused pane |
-| `g` / `G` | top / follow end |
+| `g` / `G` | top / follow end (status, analysis, events) |
 | `?` | full key reference overlay |
 | `q` `q` | detach TUI while a run is active (agent keeps running) |
 
