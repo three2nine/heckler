@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.0.0"
+TUI_VERSION = "2.1.1"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -70,6 +70,7 @@ I_APPS = "\uf00a"
 I_WIFI = "\uf1eb"
 I_SIGNAL = "\uf012"
 I_NO = "\uf00d"
+I_CIRCLE = "\uf111"
 # Terminal key auto-repeat arrives as a tight stream of identical characters. We accept the
 # first press and ignore further presses that follow the previous one faster than this gap,
 # until the key has been released long enough for the next press to count as deliberate.
@@ -2064,7 +2065,6 @@ def chart_table(rows: list[tuple], inner_w: int, label_style: str = "dim") -> li
 def build_probe_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     """Full plugin telemetry view (heckler-plugin packets received through the agent)."""
     out: list[list[Seg]] = []
-    w = max(40, inner_w)
     probes = getattr(demo, "probes_raw", None) or {}
     if not probes:
         out.append([Seg(f" {I_HEART} PROBE — plugin telemetry", "plugin")])
@@ -2092,6 +2092,50 @@ def build_probe_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
         stale = age_s < 0 or age_s > 3.0
         health_style = "good" if not stale else "warn"
         seq = info.get("lastSeq", last.get("seq", "?"))
+
+        # metric curves first, at the very top of the box (aligned with AGENT curves)
+        prio = ["bufferedAheadMs", "underrunCount", "bufferingEvents", "playerErrorCount", "sinkErrorCount",
+                "codecErrorCount", "bgBusy", "audioFocus", "localCrossfading"]
+        present = [k for k in prio if k in metrics]
+        if not present:
+            present = [k for k in metrics.keys() if k not in ("seq",)][:4]
+        max_curves = 4 if idx == 0 else 2
+        shown = present[:max_curves]
+        hist_for_src = getattr(demo, "probe_hist", {}).get(src, {}) if hasattr(demo, "probe_hist") else {}
+        notes = {
+            "bufferedAheadMs": "playback buffer",
+            "underrunCount": f"last {metrics.get('underrunBufferMs', 0)}ms/feed {metrics.get('underrunSinceFeedMs', 0)}ms",
+            "bufferingEvents": "rebuffer events",
+            "playerErrorCount": "player errors",
+            "sinkErrorCount": "AudioSink errors",
+            "codecErrorCount": "codec errors",
+            "bgBusy": "background tasks",
+            "audioFocus": "focus held",
+            "localCrossfading": "crossfade active",
+        }
+        short_names = {
+            "bufferedAheadMs": "bufferAhead",
+            "underrunCount": "underruns",
+            "bufferingEvents": "rebufferEvt",
+            "playerErrorCount": "playerErr",
+            "sinkErrorCount": "sinkErr",
+            "codecErrorCount": "codecErr",
+            "bgBusy": "bgBusy",
+            "audioFocus": "audioFocus",
+            "localCrossfading": "crossfade",
+        }
+        table_rows = []
+        for k in shown:
+            v = metrics.get(k)
+            hist = hist_for_src.get(k, [])
+            bad_metric = (k in ("underrunCount", "bufferingEvents", "playerErrorCount", "sinkErrorCount", "codecErrorCount") and float(v or 0) > 0)
+            style = "warn" if bad_metric else "plugin"
+            unit = "ms" if k.endswith("Ms") else ""
+            table_rows.append((short_names.get(k, k), hist, _fmt_probe_metric(k, v), notes.get(k, ""), style, style, unit))
+        out.extend(chart_table(table_rows, inner_w, label_style="plugin"))
+        out.append([])
+
+        # source + state/labels below the curves
         out.append([
             Seg(f" {I_HEART} {src}", "plugin"),
             Seg(f"  seq {seq} · age {age_s:.1f} s · pkts {info.get('packets', 0)} · bad {info.get('badPackets', 0)}",
@@ -2132,47 +2176,6 @@ def build_probe_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
                        f"| scanWhilePlaying={metrics.get('scanWhilePlaying', '?')} scanOthers={metrics.get('scanOthers', '?')} songJump={metrics.get('songJumpEnabled', '?')}")
             for ln in textwrap.wrap(bg_line, width=max(20, inner_w - 1)) or [bg_line]:
                 out.append([Seg(" " + ln, "warn")])
-
-        # metric curves (generic; prioritized audio-relevant metrics)
-        prio = ["bufferedAheadMs", "underrunCount", "bufferingEvents", "playerErrorCount", "sinkErrorCount",
-                "codecErrorCount", "bgBusy", "audioFocus", "localCrossfading"]
-        present = [k for k in prio if k in metrics]
-        if not present:
-            present = [k for k in metrics.keys() if k not in ("seq",)][:4]
-        max_curves = 4 if idx == 0 else 2
-        shown = present[:max_curves]
-        hist_for_src = getattr(demo, "probe_hist", {}).get(src, {}) if hasattr(demo, "probe_hist") else {}
-        notes = {
-            "bufferedAheadMs": "playback buffer",
-            "underrunCount": f"last {metrics.get('underrunBufferMs', 0)}ms/feed {metrics.get('underrunSinceFeedMs', 0)}ms",
-            "bufferingEvents": "rebuffer events",
-            "playerErrorCount": "player errors",
-            "sinkErrorCount": "AudioSink errors",
-            "codecErrorCount": "codec errors",
-            "bgBusy": "background tasks",
-            "audioFocus": "focus held",
-            "localCrossfading": "crossfade active",
-        }
-        short_names = {
-            "bufferedAheadMs": "bufferAhead",
-            "underrunCount": "underruns",
-            "bufferingEvents": "rebufferEvt",
-            "playerErrorCount": "playerErr",
-            "sinkErrorCount": "sinkErr",
-            "codecErrorCount": "codecErr",
-            "bgBusy": "bgBusy",
-            "audioFocus": "audioFocus",
-            "localCrossfading": "crossfade",
-        }
-        table_rows = []
-        for k in shown:
-            v = metrics.get(k)
-            hist = hist_for_src.get(k, [])
-            bad_metric = (k in ("underrunCount", "bufferingEvents", "playerErrorCount", "sinkErrorCount", "codecErrorCount") and float(v or 0) > 0)
-            style = "warn" if bad_metric else "plugin"
-            unit = "ms" if k.endswith("Ms") else ""
-            table_rows.append((short_names.get(k, k), hist, _fmt_probe_metric(k, v), notes.get(k, ""), style, style, unit))
-        out.extend(chart_table(table_rows, inner_w, label_style="plugin"))
 
         # other metrics compact line
         shown_set = set(shown)
@@ -2415,9 +2418,19 @@ def pane_sizes(width: int, height: int) -> tuple[int, int, int, int, int, int, i
     return top_h, bottom_h, control_w, left_w, analysis_h, events_h, gaps_h
 
 
-def pane_wide_middle_widths(width: int) -> tuple[int, int, int]:
-    """Widths for the three side-by-side middle boxes: AGENT | PLUGIN | DASHBOARD."""
-    dash_w = max(44, min(58, int(round(width * 0.25))))
+def pane_wide_middle_widths(width: int, demo: DemoState | None = None) -> tuple[int, int, int]:
+    """Widths for the three side-by-side middle boxes: AGENT | PLUGIN | DASHBOARD.
+
+    DASHBOARD width is computed from its actual content every frame (longest line + borders),
+    so it is always as narrow as possible and automatically adapts when its text changes.
+    """
+    if demo is not None:
+        lines = build_dashboard_lines(demo, max(60, width))
+        content_w = max((sum(len(s.text) for s in line) for line in lines), default=30)
+        dash_w = max(28, content_w + 3)
+        dash_w = min(dash_w, max(28, width - 60))
+    else:
+        dash_w = 38
     rest = width - dash_w
     agent_w = rest // 2
     plugin_w = rest - agent_w
@@ -2453,21 +2466,28 @@ def build_dashboard_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
             out.append([])
         out.append([Seg(f" {text}", "dim")])
 
-    def item(icon: str, label: str, status: str, style: str) -> None:
-        prefix = f" {icon} {label:<13}"
-        avail = max(4, w - len(prefix) - 1)
+    def item(icon: str, label: str, status: str, style: str, light: str) -> None:
+        # light = 'good' (green Go), 'warn' (yellow user decision), 'bad' (red blocks test)
+        circle = f" {I_CIRCLE} "
+        label_seg = f"{icon} {label:<13}"
+        avail = max(4, w - len(circle) - len(label_seg) - 1)
+        lstyle = "default" if style in ("dim", "warn", "bad") else style
         out.append([
-            Seg(prefix, "default" if style in ("dim", "warn", "bad") else style),
+            Seg(circle, light),
+            Seg(label_seg, lstyle),
             Seg(status[:avail], style),
         ])
 
     section("LINK & RADIOS")
     phone = bool(getattr(demo, "phone_connected", not live))
-    item(I_PHONE, "phone", "connected" if phone else "NOT connected", "agent" if phone else "bad")
+    item(I_PHONE, "phone", "connected" if phone else "NOT connected", "agent" if phone else "bad",
+         "good" if phone else "bad")
     wifi = bool(getattr(demo, "wifi_active", False))
-    item(I_WIFI, "Wi-Fi", "ON" if wifi else "OFF", "warn" if wifi else "dim")
+    item(I_WIFI, "Wi-Fi", "ON" if wifi else "OFF", "warn" if wifi else "dim",
+         "warn" if wifi else "good")
     mobile = bool(getattr(demo, "mobile_active", False))
-    item(I_SIGNAL, "mobile data", "ON" if mobile else "OFF", "warn" if mobile else "dim")
+    item(I_SIGNAL, "mobile data", "ON" if mobile else "OFF", "warn" if mobile else "dim",
+         "warn" if mobile else "good")
 
     section("APPS")
     p_src = str(getattr(demo, "probe_primary", "") or "")
@@ -2476,15 +2496,16 @@ def build_dashboard_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     app_name = p_src.split(":", 1)[-1] if p_src else "no source"
     audio_ok = True if not live else fresh
     item(I_MUSIC, "audio app", f"running · {app_name}" if audio_ok else ("stale · " + app_name if p_src else "not running"),
-         "plugin" if audio_ok else ("warn" if p_src else "dim"))
+         "plugin" if audio_ok else ("warn" if p_src else "dim"), "good" if audio_ok else "bad")
     agent_ok = bool(getattr(demo, "agent_running", not live))
-    item(I_AGENT, "agent app", "running" if agent_ok else "NOT running", "agent" if agent_ok else "bad")
+    item(I_AGENT, "agent app", "running" if agent_ok else "NOT running", "agent" if agent_ok else "bad",
+         "good" if agent_ok else "bad")
 
     section("PLAYBACK")
     m = getattr(demo, "probe_metrics", {}) or {}
     play_ok = (fresh or not live) and int(m.get("playReady", 0) or 0) == 1
     item(I_PLAY, "player", "playing" if play_ok else ("not playing" if (fresh or not live) else "no data"),
-         "plugin" if play_ok else ("warn" if (fresh or not live) else "dim"))
+         "plugin" if play_ok else ("warn" if (fresh or not live) else "dim"), "good" if play_ok else "bad")
     try:
         est = float(getattr(demo, "auto_need_s", 669.0) or 669.0)
     except Exception:
@@ -2499,11 +2520,11 @@ def build_dashboard_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     except Exception:
         remaining = 0.0
     if live and not fresh:
-        item(I_CLOCK, "track rem", "no data", "dim")
+        item(I_CLOCK, "track rem", "no data", "dim", "bad")
     else:
         track_ok = remaining >= needed and remaining > 0
         item(I_CLOCK, "track rem", f"{remaining:.0f}s / {needed:.0f}s" + (" ok" if track_ok else " SHORT"),
-             "plugin" if track_ok else "warn")
+             "plugin" if track_ok else "warn", "good" if track_ok else "warn")
 
     section("OPTIONS")
     wanted = bool(getattr(demo, "churn_wanted", False))
@@ -2512,29 +2533,29 @@ def build_dashboard_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     screen_on = bool(getattr(demo, "screen_on", True))
     locked = bool(getattr(demo, "keyguard_locked", False))
     if not wanted:
-        item(I_APPS, "churn C", "off", "dim")
+        item(I_APPS, "churn C", "off", "dim", "warn")
     elif not has_targets:
-        item(I_APPS, "churn C", "! no targets", "warn")
+        item(I_APPS, "churn C", "! no targets", "warn", "bad")
     elif not screen_on:
-        item(I_APPS, "churn C", "! screen off", "warn")
+        item(I_APPS, "churn C", "! screen off", "warn", "bad")
     elif locked:
-        item(I_APPS, "churn C", "! screen locked", "warn")
+        item(I_APPS, "churn C", "! screen locked", "warn", "bad")
     else:
-        item(I_APPS, "churn C", "ON ok" if worker_active else "ARMED ok", "events")
+        item(I_APPS, "churn C", "ON ok" if worker_active else "ARMED ok", "events", "good")
     cap_ok = bool(getattr(demo, "capture_ok", False))
     cap_opt = bool(getattr(demo, "capture_option", cap_ok))
     if cap_opt and cap_ok:
-        item(I_VOL, "capture O", "ready ok", "capture")
+        item(I_VOL, "capture O", "ready ok", "capture", "good")
     elif cap_opt:
-        item(I_VOL, "capture O", "! not ready", "warn")
+        item(I_VOL, "capture O", "! not ready", "warn", "bad")
     elif cap_ok:
-        item(I_VOL, "capture O", "on ok", "capture")
+        item(I_VOL, "capture O", "on ok", "capture", "good")
     else:
-        item(I_VOL, "capture O", "off", "dim")
+        item(I_VOL, "capture O", "off", "dim", "warn")
 
     section("SAFETY")
     item(I_OK if demo.safety_ok else I_WARN, "safety", "ok" if demo.safety_ok else "LIMIT HIT",
-         "good" if demo.safety_ok else "bad")
+         "good" if demo.safety_ok else "bad", "good" if demo.safety_ok else "bad")
     return out
 
 
@@ -2626,19 +2647,6 @@ def build_header_wide(demo: DemoState, width: int, frozen: bool) -> list[list[Se
 
 def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     out: list[list[Seg]] = []
-    # prominent objective audio gap capture banner (agent-owned feature)
-    if demo.capture_ok:
-        btxt = f" {I_VOL} OBJECTIVE GAP CAPTURE: ON — listening"
-        if demo.gap_active:
-            btxt += " · GAP ACTIVE"
-            bstyle = "banner_gap"
-        else:
-            bstyle = "banner_on"
-    else:
-        btxt = f" {I_WARN} OBJECTIVE GAP CAPTURE: OFF — tap-only (o / auto on test)"
-        bstyle = "banner_off"
-    out.append([Seg(btxt[:inner_w].ljust(inner_w), bstyle)])
-    out.append([])
     cpu_style = "warn" if demo.cpu_now > 85 else "default"
     mem_style = "warn" if demo.mem_now < 600 else "default"
     zone_style = "warn" if demo.zone_now >= 76 else "default"
@@ -2666,6 +2674,19 @@ def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
          f"free {demo.storage_free_mb / 1024:.1f}GB · r {demo.io_r:.0f}MB", "default", "agent", "MB"),
     ]
     out.extend(chart_table(rows, inner_w, label_style="agent"))
+    out.append([])
+    # objective audio gap capture banner below the aligned curve table
+    if demo.capture_ok:
+        btxt = f" {I_VOL} OBJECTIVE GAP CAPTURE: ON — listening"
+        if demo.gap_active:
+            btxt += " · GAP ACTIVE"
+            bstyle = "banner_gap"
+        else:
+            bstyle = "banner_on"
+    else:
+        btxt = f" {I_WARN} OBJECTIVE GAP CAPTURE: OFF — tap-only (o / auto on test)"
+        bstyle = "banner_off"
+    out.append([Seg(btxt[:inner_w].ljust(inner_w), bstyle)])
     out.append([])
     # objective gaps live in the AGENT window
     gap_note = f"  {len(demo.gaps)} detected" if len(demo.gaps) <= 2 else f"  {len(demo.gaps)} detected · last 2 shown"
@@ -2849,7 +2870,7 @@ def compose_wide_frame(demo: DemoState, width: int, height: int, *,
                        history: list[str] | None = None, probe_view: bool = False) -> list[list[Seg]]:
     header = build_header_wide(demo, width, frozen)
     top_h, middle_h, bottom_h, left_w, right_w, events_h, gaps_h = pane_wide_sizes(width, height)
-    agent_w, plugin_w, dash_w = pane_wide_middle_widths(width)
+    agent_w, plugin_w, dash_w = pane_wide_middle_widths(width, demo)
 
     # top status stream full width
     inner_top_w = width - 2

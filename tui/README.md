@@ -196,8 +196,11 @@ Wide layout at 220x70 (>= 190x60):
 - header 3 rows: identity / run+phase / compact global status (agent link,
   plugin summary, capture ON/OFF, safety)
 - STATUS event stream 220x7 full width
-- middle row: **three side-by-side containers** (AGENT ~82 | PLUGIN ~83 |
-  DASHBOARD ~55 at 220 cols; curve columns are about half the old width):
+- middle row: **three side-by-side containers** (at 220 cols: AGENT ~90 |
+  PLUGIN ~91 | DASHBOARD as narrow as its content needs, currently ~39; the
+  DASHBOARD width is computed from its longest rendered line every frame, so
+  it adapts automatically to text changes and leaves maximum room for the
+  curves):
   - **AGENT**: capture banner at the top (pink ON / dark-pink OFF / red
     GAP ACTIVE), CPU, memory, SoC zone, app audio, storage I/O curves, then
     **OBJECTIVE GAPS** (count + last gaps), thresholds and combinations
