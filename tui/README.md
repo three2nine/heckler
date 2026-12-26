@@ -1,0 +1,73 @@
+# heckler-tui (draft 0.1.0)
+
+Three-pane terminal UI for the heckler package.
+
+Target terminal: **160 columns × 50 rows** (the layout also works from 104 × 28
+upward; resize at any time).
+
+This first draft runs on **invented demo data only** — it does not talk to a
+phone, to adb or to the heckler-agent yet. Everything is clearly marked
+`DEMO DATA — FICTITIOUS` in the top bar.
+
+## Run
+
+```bash
+# interactive demo (needs a real terminal, ~160x50)
+python3 tui/heckler_tui.py --demo
+
+# static plain-text preview, 160x50 default
+python3 tui/heckler_tui.py --snapshot
+python3 tui/heckler_tui.py --snapshot --width 160 --height 50
+```
+
+No third-party packages: Python 3.13 standard library + `curses`.
+
+## Layout
+
+```
+┌ header 1: identity ─ heckler-tui version · DEMO badge · heckler-agent · device ─────────┐
+├ header 2: run id · mode · phase title · dwell · elapsed/budget · cutouts · gaps ────────┤
+├ header 3: SoC/battery · MemAvailable · app CPU · audio dBFS · capture · probe · safety ┤
+│ STATUS — event stream    │ ANALYSIS — telemetry / thresholds / events │ CONTROL — keys  │
+│ chronological log,       │ live sparklines, threshold matrix,        │ contextual hotkeys│
+│ wrapped, scrollable,     │ combinations, cutout events, gaps         │ command line,     │
+│ follow on/off            │                                           │ last result/status│
+└──────────────────────────┴───────────────────────────────────────────┴───────────────────┘
+```
+
+At 160 columns the columns are 44 / 80 / 36 characters wide.
+
+## Demo keys
+
+| key | action |
+|---|---|
+| `space` | report a simulated cutout at the current moment |
+| `u` | undo the last active cutout |
+| `s` `s` | stop the run (second press within 2 s confirms) |
+| `r` | restart the demo after it has finished |
+| `p` | pause / resume the demo simulation |
+| `f` | freeze / unfreeze the live view (demo keeps running underneath) |
+| `n` | open the command line prefilled with `note ` |
+| `:` or `/` | open the command line |
+| `tab` | switch focus between status log and analysis |
+| arrows / PgUp / PgDn | scroll the focused pane |
+| `g` / `G` | top / follow end |
+| `?` | full key reference overlay |
+| `q` `q` | detach TUI while a run is active (agent keeps running) |
+
+Command line: `tap`, `undo`, `stop`, `note <text>`, `pause`, `resume`,
+`freeze`, `unfreeze`, `follow`, `clear`, `restart`, `help`, `quit`.
+
+## Naming and structure of the package
+
+Three components, all part of the heckler package:
+
+- **heckler-agent** — Android app: executes runs, stress modules, watchdogs,
+  overlay cutout/stop buttons, objective gap capture, local event log.
+- **heckler-tui** — this host-side terminal dashboard/controller.
+- **heckler-plugin** — optional in-app probe module for your own app
+  (debug builds), reporting buffered/heartbeat/underrun data.
+
+`heckler_tui.py` keeps the data model (`DemoState`), the pure frame renderer
+(`compose_frame`) and the curses front end separate, so the demo state can be
+replaced by a live ADB/socket backend without touching the layout.

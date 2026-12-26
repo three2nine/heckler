@@ -12,6 +12,12 @@ Standalone, universal, non-root. Name always lowercase: **heckler**.
 | stack | Kotlin 2.0.21, Jetpack Compose (BOM 2024.12.01), Material3, AGP 8.7.3, Gradle 8.9, JDK 21 |
 | root | not required; no optional extra needs root |
 
+## Package components
+
+- **heckler-agent** — the Android app in `app/` (executes runs, stress modules, watchdogs, overlay buttons, gap capture, local log).
+- **heckler-tui** — host-side terminal dashboard/controller in `tui/` (draft with demo data; see `tui/README.md`).
+- **heckler-plugin** — optional in-app probe for your own audio app (planned).
+
 ---
 
 ## Build, install, verify
