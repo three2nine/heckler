@@ -71,14 +71,20 @@ class AudioGapDetector(
         private const val MIN_REF_DBFS = -55f
         private const val REF_ATTACK = 0.2f
         private const val REF_DECAY = 0.01f
-        private const val MIN_MICRO_MS = 0.75                        // catches >=1 ms dropouts
+        private const val MIN_MICRO_MS = 0.75                        // tone mode catches >=1 ms dropouts
+        // Music/non-tone mode: a relative envelope on low-frequency soundfields (Ruhe/Defect 4)
+        // produced hundreds of false 1-2 ms micro-gaps. In music mode only near-digital silence
+        // (0.5 ms peak <= 16 = -66 dBFS, i.e. actual zeros) counts as quiet; natural waveform
+        // zero-crossings never stay under that threshold for a full 0.5 ms window.
+        private const val SILENCE_PEAK = 16
+        private const val MUSIC_MIN_MICRO_MS = 1.25
         private const val MIN_GAP_REPORT_MS = 20L
         private const val MAX_GAP_MS = 8000L
         // tone-mode click / phase-continuity detector (2nd-difference residual on 440 Hz-like tone)
         private const val CLICK_RESIDUAL_THRESHOLD = 900
         private const val CLICK_MIN_PEAK = 2500
         private const val CLICK_COOLDOWN_MS = 5.0
-        const val VERSION = "0.25ms-rel-v3"
+        const val VERSION = "tone-rel-music-silence16-v5"
     }
 
     /** Enable click/phase-jump detection (only meaningful for constant-tone test content). */
@@ -216,48 +222,60 @@ class AudioGapDetector(
                         anchorMonoMs = ts.nanoTime / 1_000_000.0
                     }
                 }
-                System.arraycopy(carry, 0, work, 0, WIN_SHORTS)
-                System.arraycopy(buf, 0, work, WIN_SHORTS, n)
-                val hops = n / HOP_SHORTS
+                val tone = toneMode
+                val winShorts = WIN_SHORTS
+                val hopShorts = HOP_SHORTS
+                val hopFrames = HOP_FRAMES
+                val minMicro = if (tone) MIN_MICRO_MS else MUSIC_MIN_MICRO_MS
+                val levelEvery = 120
+                System.arraycopy(carry, 0, work, 0, winShorts)
+                System.arraycopy(buf, 0, work, winShorts, n)
+                val hops = n / hopShorts
                 for (h in 0 until hops) {
-                    val winEnd = WIN_SHORTS + (h + 1) * HOP_SHORTS
+                    val winEnd = winShorts + (h + 1) * hopShorts
                     var peak = 0
-                    for (j in winEnd - WIN_SHORTS until winEnd) {
+                    for (j in winEnd - winShorts until winEnd) {
                         val v = if (work[j] < 0) -work[j].toInt() else work[j].toInt()
                         if (v > peak) peak = v
                     }
                     val db = if (peak > 0) (20.0 * log10(peak / 32768.0)).toFloat().coerceIn(-120f, 0f) else -120f
                     var clickResidual = 0
-                    if (toneMode && havePrev >= 2) {
-                        val base = WIN_SHORTS + h * HOP_SHORTS
-                        for (j in 0 until HOP_FRAMES) {
-                            val x = work[base + j * 2].toInt()
-                            val res = kotlin.math.abs(x - 2 * prevL1 + prevL2)
-                            if (res > clickResidual) clickResidual = res
-                            prevL2 = prevL1
-                            prevL1 = x
+                    if (tone) {
+                        val base = winShorts + h * hopShorts
+                        if (havePrev >= 2) {
+                            for (j in 0 until hopFrames) {
+                                val x = work[base + j * 2].toInt()
+                                val res = kotlin.math.abs(x - 2 * prevL1 + prevL2)
+                                if (res > clickResidual) clickResidual = res
+                                prevL2 = prevL1
+                                prevL1 = x
+                            }
+                            havePrev += hopFrames
+                        } else {
+                            for (j in 0 until hopFrames) {
+                                val x = work[base + j * 2].toInt()
+                                prevL2 = prevL1
+                                prevL1 = x
+                            }
+                            havePrev += hopFrames
                         }
-                        havePrev += HOP_FRAMES
                     } else {
-                        val base = WIN_SHORTS + h * HOP_SHORTS
-                        for (j in 0 until HOP_FRAMES) {
-                            val x = work[base + j * 2].toInt()
-                            prevL2 = prevL1
-                            prevL1 = x
-                        }
-                        havePrev += HOP_FRAMES
+                        havePrev = 0
+                        prevL1 = 0
+                        prevL2 = 0
                     }
-                    val endFrame = framesRead + (h + 1).toLong() * HOP_FRAMES
+                    val endFrame = framesRead + (h + 1).toLong() * hopFrames
                     val monoEnd = anchorMonoMs + (endFrame - anchorFrame) * 1000.0 / SAMPLE_RATE
                     val monoNow = monoEnd.toLong()
                     levelTick++
-                    if (levelTick % 120 == 0) listener.onLevel(db)
+                    if (levelTick % levelEvery == 0) listener.onLevel(db)
 
                     val ref = refDb
-                    val quiet = if (!sawSound || ref == null) {
-                        db < QUIET_DBFS
-                    } else {
-                        db < maxOf(ABS_FLOOR_DBFS, ref - REL_DROP_DB)
+                    val quiet = when {
+                        !sawSound -> db < QUIET_DBFS
+                        tone && ref != null -> db < maxOf(ABS_FLOOR_DBFS, ref - REL_DROP_DB)
+                        tone -> db < QUIET_DBFS
+                        else -> peak <= SILENCE_PEAK
                     }
                     val prevHopQuiet = lastHopQuiet
                     if (!quiet) {
@@ -280,7 +298,7 @@ class AudioGapDetector(
                         if (inGap) {
                             inGap = false
                             val durD = (monoEnd - gapStartMs).coerceAtLeast(0.0)
-                            if (durD >= MIN_MICRO_MS) {
+                            if (durD >= minMicro) {
                                 val startMs = Math.round(gapStartMs)
                                 val endMs = Math.round(monoEnd)
                                 val durMs = Math.round(durD).coerceAtLeast(1L)
@@ -294,7 +312,7 @@ class AudioGapDetector(
                         if (sawSound && !silenceCapped) {
                             if (!inGap) {
                                 val durD = (monoEnd - lastLoudEndMs).coerceAtLeast(0.0)
-                                if (durD >= MIN_MICRO_MS) {
+                                if (durD >= minMicro) {
                                     inGap = true
                                     gapStartMs = lastLoudEndMs
                                     gapMinDbfs = db
@@ -335,8 +353,8 @@ class AudioGapDetector(
                         if (running) listener.onState("listening — media output is silent")
                     }
                 }
-                // keep the last 1 ms of PCM as the sliding-window carry
-                System.arraycopy(work, WIN_SHORTS + n - WIN_SHORTS, carry, 0, WIN_SHORTS)
+                // keep the last window of PCM as the sliding-window carry
+                System.arraycopy(work, n, carry, 0, winShorts)
                 framesRead += chunkFrames.toLong()
             }
         } catch (e: SecurityException) {

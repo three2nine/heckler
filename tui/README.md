@@ -381,6 +381,11 @@ replaced by a live ADB/socket backend without touching the layout.
   in monitor mode (no stress) and verifies all dropout classes are detected. Last check: PASS
   (11 cycles × 7 sizes, including 2 ms 12/12).
 
+- Detector v5 (agent 1.6.2) — music/non-tone content now counts as quiet only near-digital silence
+  (0.5 ms peak <= 16 = -66 dBFS): fixes the v3/v4 relative-envelope false micro-gaps on low-frequency
+  ambient content (Ruhe/Defect 4 gave 238-250 false 1-2 ms gaps; v5 gives ~0-1 per 14 s). Tone mode
+  keeps the 0.25 ms / 0.5 ms / 16 dB relative path and click/phase detection. Version inside
+  protocol fingerprint: `tone-rel-music-silence16-v5`.
 - Click / phase-glitch detection in tone mode (agent 1.6.1) — when a run's content kind is `tone`,
   the 0.25 ms detector also computes the 2nd-difference residual of the left channel and flags
   polarity/phase glitches (residual > max(900, 15% of local peak), steady tone, ≥2 ms away from
