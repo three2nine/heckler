@@ -84,7 +84,7 @@ class AudioGapDetector(
         private const val CLICK_RESIDUAL_THRESHOLD = 900
         private const val CLICK_MIN_PEAK = 2500
         private const val CLICK_COOLDOWN_MS = 5.0
-        const val VERSION = "tone-rel-music-silence16-v5"
+        const val VERSION = "tone-rel-music-silence16-v6"
     }
 
     /** Enable click/phase-jump detection (only meaningful for constant-tone test content). */
@@ -287,13 +287,13 @@ class AudioGapDetector(
                                 else -> r + (db - r) * REF_DECAY
                             }
                         }
-                        if (!sawSound && db > QUIET_DBFS) {
-                            sawSound = true
-                            if (noOutputReported || silentReported) {
-                                noOutputReported = false
-                                silentReported = false
-                                if (running) listener.onState("listening")
-                            }
+                        if (!sawSound && db > QUIET_DBFS) sawSound = true
+                        // Clear "silent"/"no output" state as soon as audio is heard again (was sticky
+                        // after the first >6 s silence, invalidating otherwise clean runs).
+                        if (noOutputReported || silentReported) {
+                            noOutputReported = false
+                            silentReported = false
+                            if (running) listener.onState("listening")
                         }
                         if (inGap) {
                             inGap = false
