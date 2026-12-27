@@ -407,3 +407,9 @@ replaced by a live ADB/socket backend without touching the layout.
   Nocturne entries from Android dropbox (`data_app_crash` / `data_app_anr` / `data_app_native_crash`)
   at start, re-checks after every run, marks Nocturne runs invalid if a new crash/ANR appears during
   the suite and prints the list in the summary.
+
+- D9 config migration (TUI 2.9.13) — churn presets (`churn_presets`) and `plugin_package` live in
+  `config.default.json`; existing `config.json` files missing them get the packaged defaults filled
+  in at load time (no app-specific packages in TUI code). Installer places `config.default.json`
+  in `~/.local/share/heckler/`.
+- `analyze_run.py` lists TUI tap ground truth (`space`) near each gap as `tapsNear` evidence.
