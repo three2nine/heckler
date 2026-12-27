@@ -160,6 +160,7 @@ def row_from_report(r: dict) -> dict:
         "gapLongestMs": int(summary.get("gapLongestMs") or 0),
         "gapsPerMin": float(summary.get("gapsPerMin") or 0.0),
         "taps": int(summary.get("taps") or 0),
+        "clicks": int(summary.get("clickCount") or 0),
         "threshold": threshold_text(summary),
         "contentChanged": content_changed,
         "verdict": str(concl.get("label") or ("manual_session" if r.get("mode") == "manual" else "?")),
@@ -238,8 +239,8 @@ def print_table(rows: list[dict]) -> None:
         print(f"\n== protocol {pid} · {len(grp)} run(s) ==")
         print(f"   {trunc(grp[0]['protocolProfile'], 160)}")
         cols = [
-            ("run", 19), ("app", 16), ("content", 24), ("gaps", 5), ("ms", 7), ("long", 6),
-            ("/min", 6), ("taps", 5), ("afΔ", 8), ("plugin", 7), ("verdict", 16), ("threshold", 30),
+            ("run", 19), ("app", 16), ("content", 22), ("gaps", 5), ("ms", 7), ("long", 6),
+            ("/min", 5), ("taps", 4), ("clk", 4), ("afΔ", 8), ("plugin", 7), ("verdict", 16), ("threshold", 28),
         ]
         header = "  ".join(f"{name:<{w}}" for name, w in cols)
         print(header)
@@ -251,7 +252,7 @@ def print_table(rows: list[dict]) -> None:
             vals = [
                 trunc(r["runId"], 19), trunc(r["appName"], 16), trunc(content, 24), str(r["gaps"]),
                 str(r["gapTotalMs"]), str(r["gapLongestMs"]), fmt_num(r["gapsPerMin"], 1),
-                str(r["taps"]), r["afUnderrun"], "yes" if r["pluginAvailable"] else "n/a",
+                str(r["taps"]), str(r.get("clicks", 0)), r["afUnderrun"], "yes" if r["pluginAvailable"] else "n/a",
                 r["verdict"], r["threshold"],
             ]
             print("  ".join(f"{v:<{cols[i][1]}}" for i, v in enumerate(vals)))

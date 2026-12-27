@@ -266,8 +266,21 @@ def main() -> int:
         if tp:
             tp.close()
 
+    click_list = report.get("clicks") or []
+    taps = [e for e in report_events if str(e.get("source") or "") not in ("", "tone")]
+    tap_click = []
+    for t in taps:
+        if not click_list:
+            continue
+        c = min(click_list, key=lambda x: abs(int(t.get("tMs") or 0) - int(x.get("tMs") or 0)))
+        lag = int(t.get("tMs") or 0) - int(c.get("tMs") or 0)
+        if -100 <= lag <= 1500:
+            tap_click.append({"tapMs": t.get("tMs"), "clickMs": c.get("tMs"), "lagMs": lag,
+                              "residual": c.get("residual")})
     summary = {
         "runId": report.get("runId"),
+        "clickCount": len(click_list),
+        "tapClickMatches": tap_click[:20],
         "durationMs": report.get("durationMs"),
         "gaps": len(gaps),
         "traceBounds": {"startNs": bounds[0], "endNs": bounds[1]} if bounds else None,
@@ -281,6 +294,8 @@ def main() -> int:
         print(json.dumps(summary, indent=1, ensure_ascii=False))
         return 0
     print(f"run {summary['runId']} · duration {summary['durationMs']} ms · content {summary['contentKind']} · gaps {summary['gaps']} · plugin {summary['pluginAvailable']}")
+    if summary.get("clickCount"):
+        print(f"clicks: {summary['clickCount']} · tap→click matches (0–1500 ms lag): {len(summary.get('tapClickMatches') or [])}")
     if bounds:
         print(f"trace span {summary['traceSpanS']} s · coverage ok: {summary['traceCoverageOk']}")
     elif os.path.isfile(trace) is False:
