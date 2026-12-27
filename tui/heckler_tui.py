@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.9.17"
+TUI_VERSION = "2.9.18"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -2796,12 +2796,12 @@ BIG_DIGITS = {
     "9": ["█▀█", "▀▀█", "▀▀▀"],
     ":": [" ", "█", " "],
 }
-CLOCK_BLOCK_W = 31  # 27 cols big HH:MM:SS + 1 space + 3 cols ".cc"
+CLOCK_BLOCK_W = 31  # 27 cols big HH:MM:SS + 4 cols label (no hundredths)
 CLOCK_CLOCK_SEP = " │ "
-CLOCK_W = CLOCK_BLOCK_W * 2 + len(CLOCK_CLOCK_SEP)  # wall clock + separator + run-relative clock
+CLOCK_W = CLOCK_BLOCK_W * 2 + len(CLOCK_CLOCK_SEP)  # run-relative clock + separator + wall clock
 
 
-def _clock_block(hhmmss: str, frac: str, style_main: str, style_frac: str, label: str) -> list[list[Seg]]:
+def _clock_block(hhmmss: str, style_main: str, label: str) -> list[list[Seg]]:
     big = ["", "", ""]
     for i, ch in enumerate(hhmmss):
         glyph = BIG_DIGITS.get(ch, BIG_DIGITS[":"])
@@ -2813,8 +2813,6 @@ def _clock_block(hhmmss: str, frac: str, style_main: str, style_frac: str, label
     for r in range(3):
         if r == 0:
             line = [Seg(big[r], style_main), Seg(label[-4:].rjust(4), "dim")]
-        elif r == 1:
-            line = [Seg(big[r], style_main), Seg(" ", "default"), Seg(frac, style_frac)]
         else:
             line = [Seg(big[r], style_main), Seg(" " * 4, "default")]
         out.append(pad_segments(line, CLOCK_BLOCK_W))
@@ -2822,28 +2820,25 @@ def _clock_block(hhmmss: str, frac: str, style_main: str, style_frac: str, label
 
 
 def build_clock_lines(now: datetime | None = None) -> list[list[Seg]]:
-    """Three-row large digital wall clock with normal-size hundredths right-aligned."""
+    """Three-row large digital wall clock (HH:MM:SS, label WALL)."""
     if now is None:
         now = datetime.now()
-    hhmmss = f"{now.hour:02d}:{now.minute:02d}:{now.second:02d}"
-    frac = f".{(now.microsecond // 10000) % 100:02d}"
-    return _clock_block(hhmmss, frac, "clock", "clock_frac", "WALL")
+    return _clock_block(f"{now.hour:02d}:{now.minute:02d}:{now.second:02d}", "clock", "WALL")
 
 
 def build_relative_clock_lines(elapsed: float) -> list[list[Seg]]:
-    """Three-row large run-relative clock (elapsed since run start, HH:MM:SS.cc)."""
+    """Three-row large run-relative clock (elapsed since run start, HH:MM:SS, label RUN)."""
     txt = fmt_clock_time(elapsed)
-    hhmmss, frac = txt[:8], txt[8:]
-    return _clock_block(hhmmss, frac, "clock_rel", "clock_rel_frac", " RUN")
+    return _clock_block(txt[:8], "clock_rel", " RUN")
 
 
 def build_dual_clock_lines(elapsed: float, now: datetime | None = None) -> list[list[Seg]]:
-    """Wall clock and run-relative clock side by side (3 rows, CLOCK_W cols)."""
-    wall = build_clock_lines(now)
+    """Run-relative clock on the left, wall clock on the right (3 rows, CLOCK_W cols)."""
     rel = build_relative_clock_lines(elapsed)
+    wall = build_clock_lines(now)
     out: list[list[Seg]] = []
     for r in range(3):
-        line = wall[r] + [Seg(CLOCK_CLOCK_SEP, "line")] + rel[r]
+        line = rel[r] + [Seg(CLOCK_CLOCK_SEP, "line")] + wall[r]
         out.append(pad_segments(line, CLOCK_W))
     return out
 

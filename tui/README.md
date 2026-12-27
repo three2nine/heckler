@@ -437,3 +437,8 @@ replaced by a live ADB/socket backend without touching the layout.
 - D8 (agent 1.6.6): exported control endpoints (AdbStartActivity, AdbCommandReceiver ACTION_CMD,
   ProbeReceiver) are debug-build only; release builds ignore them. Notification-stop/internal pings
   remain functional.
+
+- Clock layout (TUI 2.9.18): the top-right large clock block now shows the **run-relative clock on
+  the left** (teal, label RUN, HH:MM:SS) and the **wall clock on the right** (white, label WALL,
+  HH:MM:SS). The hundredths (".cc") were removed from both large clocks; log/event/gap timestamps
+  still keep centisecond precision.
