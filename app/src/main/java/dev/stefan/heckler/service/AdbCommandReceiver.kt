@@ -3,6 +3,7 @@ package dev.stefan.heckler.service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import dev.stefan.heckler.BuildConfig
 import dev.stefan.heckler.engine.Engine
 import dev.stefan.heckler.engine.ProbeStore
 import org.json.JSONArray
@@ -41,7 +42,11 @@ class AdbCommandReceiver : BroadcastReceiver() {
                 return
             }
             ACTION_CMD -> {
-                // handled below
+                // D8: external adb control is a debug/test-build feature only.
+                if (!BuildConfig.DEBUG) {
+                    setResultData("ignored (release build)")
+                    return
+                }
             }
             else -> return
         }

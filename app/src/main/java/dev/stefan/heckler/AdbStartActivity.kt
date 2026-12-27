@@ -34,6 +34,12 @@ class AdbStartActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // D8: the exported adb trampoline is a debug/test-build tool only; release builds ignore it.
+        if (!BuildConfig.DEBUG) {
+            Log.w(TAG, "adb trampoline ignored in release build")
+            finish()
+            return
+        }
         Control.init(applicationContext)
         val i = intent
         val cmd = i?.getStringExtra("cmd")?.trim()?.lowercase() ?: ""

@@ -3,6 +3,7 @@ package dev.stefan.heckler.service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import dev.stefan.heckler.BuildConfig
 import dev.stefan.heckler.engine.ProbeStore
 
 /**
@@ -17,6 +18,7 @@ class ProbeReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (!BuildConfig.DEBUG) return
         if (intent.action != ACTION_PROBE) return
         val source = intent.getStringExtra("source") ?: "plugin"
         val payload = intent.getStringExtra("payload")
