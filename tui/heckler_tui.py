@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.9.7"
+TUI_VERSION = "2.9.8"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -2768,15 +2768,12 @@ BIG_DIGITS = {
     "9": ["█▀█", "▀▀█", "▀▀▀"],
     ":": [" ", "█", " "],
 }
-CLOCK_W = 31  # 27 cols big HH:MM:SS + 1 space + 3 cols ".cc"
+CLOCK_BLOCK_W = 31  # 27 cols big HH:MM:SS + 1 space + 3 cols ".cc"
+CLOCK_CLOCK_SEP = " │ "
+CLOCK_W = CLOCK_BLOCK_W * 2 + len(CLOCK_CLOCK_SEP)  # wall clock + separator + run-relative clock
 
 
-def build_clock_lines(now: datetime | None = None) -> list[list[Seg]]:
-    """Three-row large digital wall clock with normal-size hundredths right-aligned."""
-    if now is None:
-        now = datetime.now()
-    hhmmss = f"{now.hour:02d}:{now.minute:02d}:{now.second:02d}"
-    frac = f".{(now.microsecond // 10000) % 100:02d}"
+def _clock_block(hhmmss: str, frac: str, style_main: str, style_frac: str, label: str) -> list[list[Seg]]:
     big = ["", "", ""]
     for i, ch in enumerate(hhmmss):
         glyph = BIG_DIGITS.get(ch, BIG_DIGITS[":"])
@@ -2786,22 +2783,51 @@ def build_clock_lines(now: datetime | None = None) -> list[list[Seg]]:
             big[r] += glyph[r]
     out: list[list[Seg]] = []
     for r in range(3):
-        if r == 1:
-            # hundredths on the middle row, normal size, bright
-            line = [Seg(big[r], "clock"), Seg(" ", "default"), Seg(frac, "clock_frac")]
+        if r == 0:
+            line = [Seg(big[r], style_main), Seg(label[-4:].rjust(4), "dim")]
+        elif r == 1:
+            line = [Seg(big[r], style_main), Seg(" ", "default"), Seg(frac, style_frac)]
         else:
-            line = [Seg(big[r], "clock"), Seg(" " * 4, "default")]
+            line = [Seg(big[r], style_main), Seg(" " * 4, "default")]
+        out.append(pad_segments(line, CLOCK_BLOCK_W))
+    return out
+
+
+def build_clock_lines(now: datetime | None = None) -> list[list[Seg]]:
+    """Three-row large digital wall clock with normal-size hundredths right-aligned."""
+    if now is None:
+        now = datetime.now()
+    hhmmss = f"{now.hour:02d}:{now.minute:02d}:{now.second:02d}"
+    frac = f".{(now.microsecond // 10000) % 100:02d}"
+    return _clock_block(hhmmss, frac, "clock", "clock_frac", "WALL")
+
+
+def build_relative_clock_lines(elapsed: float) -> list[list[Seg]]:
+    """Three-row large run-relative clock (elapsed since run start, HH:MM:SS.cc)."""
+    txt = fmt_clock_time(elapsed)
+    hhmmss, frac = txt[:8], txt[8:]
+    return _clock_block(hhmmss, frac, "clock_rel", "clock_rel_frac", " RUN")
+
+
+def build_dual_clock_lines(elapsed: float, now: datetime | None = None) -> list[list[Seg]]:
+    """Wall clock and run-relative clock side by side (3 rows, CLOCK_W cols)."""
+    wall = build_clock_lines(now)
+    rel = build_relative_clock_lines(elapsed)
+    out: list[list[Seg]] = []
+    for r in range(3):
+        line = wall[r] + [Seg(CLOCK_CLOCK_SEP, "line")] + rel[r]
         out.append(pad_segments(line, CLOCK_W))
     return out
 
 
 def status_log_width(width: int) -> int:
-    return max(40, width - 2 - CLOCK_W - 1)
+    return max(36, width - 2 - CLOCK_W - 1)
 
 
-def overlay_clock(box_rows: list[list[Seg]], width: int, clock_lines: list[list[Seg]] | None = None) -> list[list[Seg]]:
+def overlay_clock(box_rows: list[list[Seg]], width: int, clock_lines: list[list[Seg]] | None = None,
+                  elapsed: float = 0.0) -> list[list[Seg]]:
     if clock_lines is None:
-        clock_lines = build_clock_lines()
+        clock_lines = build_dual_clock_lines(elapsed)
     inner_rows = max(0, len(box_rows) - 2)
     for i, cline in enumerate(clock_lines[:inner_rows]):
         row = box_rows[1 + i]
@@ -4224,7 +4250,7 @@ def compose_wide_frame(demo: DemoState, width: int, height: int, *,
         badge_top = f"scroll -{sc}"
     status_box = make_box(f" {I_LIST} STATUS — event stream", visible_top, width, top_h,
                           focused=(focus == "status"), badge=badge_top)
-    status_box = overlay_clock(status_box, width)
+    status_box = overlay_clock(status_box, width, elapsed=demo.elapsed)
 
     # middle row: AGENT | PLUGIN | DASHBOARD (three side-by-side containers with narrower curves)
     agent_lines = build_agent_wide_lines(demo, agent_w - 2)
@@ -4313,7 +4339,7 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
         badge_top = f"scroll -{sc}"
     status_box = make_box(f" {I_LIST} STATUS — event stream", visible_top, width, top_h,
                           focused=(focus == "status"), badge=badge_top)
-    status_box = overlay_clock(status_box, width)
+    status_box = overlay_clock(status_box, width, elapsed=demo.elapsed)
 
     # --- left column top: analysis (telemetry / thresholds / combinations) or probe view ---
     inner_left_w = left_w - 2
@@ -5208,7 +5234,7 @@ class CursesAttr:
             "key": bold | rev, "orange": bold,
             "agent": bold, "plugin": bold, "events": bold, "control": bold,
             "status": bold, "focus": bold, "capture": bold, "amber": bold, "green_hi": bold,
-            "clock": bold, "clock_frac": 0, "banner_on": rev | bold, "banner_off": rev | bold, "banner_gap": rev | bold,
+            "clock": bold, "clock_frac": 0, "clock_rel": bold, "clock_rel_frac": 0, "banner_on": rev | bold, "banner_off": rev | bold, "banner_gap": rev | bold,
         }
         self.default_attr = self.map["default"]
         try:
@@ -5242,8 +5268,10 @@ class CursesAttr:
                     "status": (251, 233),   # white bold — event stream
                     "focus": (251, 233),    # focused border
                     "capture": (175, 233),     # dragonPink — objective gap capture
-                    "clock": (251, 233),       # bright white large clock digits
+                    "clock": (251, 233),       # bright white large wall-clock digits
                     "clock_frac": (251, 233),  # bright white normal-size hundredths
+                    "clock_rel": (109, 233),   # teal — run-relative clock digits
+                    "clock_rel_frac": (109, 233),  # teal — run-relative hundredths
                     "amber": (214, 233),       # bright amber — distinguishable from green
                     "green_hi": (114, 233),    # strong bright green — dashboard Go circles
                     "banner_on": (233, 175),   # dark on dragonPink
@@ -5253,7 +5281,7 @@ class CursesAttr:
                 flags = {"title": bold, "bad": bold, "bar": bold, "key": bold,
                          "agent": bold, "plugin": bold, "events": bold, "control": bold,
                          "status": bold, "focus": bold, "capture": bold, "amber": bold,
-                         "green_hi": bold, "clock": bold, "banner_on": bold, "banner_off": bold,
+                         "green_hi": bold, "clock": bold, "clock_rel": bold, "banner_on": bold, "banner_off": bold,
                          "banner_gap": bold}
                 for idx, (style, (fg, bg)) in enumerate(pairs.items(), start=1):
                     curses.init_pair(idx, fg, bg)
@@ -5282,6 +5310,8 @@ class CursesAttr:
                     "capture": (curses.COLOR_MAGENTA, -1),
                     "clock": (curses.COLOR_WHITE, -1),
                     "clock_frac": (curses.COLOR_WHITE, -1),
+                    "clock_rel": (curses.COLOR_CYAN, -1),
+                    "clock_rel_frac": (curses.COLOR_CYAN, -1),
                     "amber": (curses.COLOR_YELLOW, -1),
                     "green_hi": (curses.COLOR_GREEN, -1),
                     "banner_on": (curses.COLOR_BLACK, curses.COLOR_MAGENTA),
@@ -5291,7 +5321,7 @@ class CursesAttr:
                 flags = {"title": bold, "bad": bold, "bar": bold, "key": bold, "line": dim, "dim": dim,
                          "agent": bold, "plugin": bold, "events": bold, "control": bold,
                          "status": bold, "focus": bold, "capture": bold, "amber": bold,
-                         "green_hi": bold, "clock": bold, "banner_on": bold, "banner_off": bold,
+                         "green_hi": bold, "clock": bold, "clock_rel": bold, "banner_on": bold, "banner_off": bold,
                          "banner_gap": bold}
                 for idx, (style, (fg, bg)) in enumerate(pairs8.items(), start=1):
                     curses.init_pair(idx, fg, bg)
@@ -5305,7 +5335,7 @@ class CursesAttr:
                 "key": bold | rev, "orange": bold,
                 "agent": bold, "plugin": bold, "events": bold, "control": bold,
                 "status": bold, "focus": bold, "capture": bold, "amber": bold, "green_hi": bold,
-                "clock": bold, "clock_frac": 0, "banner_on": rev | bold, "banner_off": rev | bold, "banner_gap": rev | bold,
+                "clock": bold, "clock_frac": 0, "clock_rel": bold, "clock_rel_frac": 0, "banner_on": rev | bold, "banner_off": rev | bold, "banner_gap": rev | bold,
             }
             self.default_attr = 0
 
@@ -5555,6 +5585,7 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
             app.key_test_active = True
         last = time.monotonic()
         last_draw = 0.0
+        force_draw = True
 
         while True:
             now = time.monotonic()
@@ -5562,10 +5593,12 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
             last = now
             for label, res in app.pop_results():
                 app.set_msg(f"{label} → {res}")
+                force_draw = True
             if poller is not None:
                 new_ver, snap, err = poller.pop_update(applied_version)
                 if new_ver != applied_version:
                     applied_version = new_ver
+                    force_draw = True
                     if snap is not None and not err:
                         app.demo.update_snapshot(snap)
                     elif err:
@@ -5598,6 +5631,7 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
             for lvl, src, txt in app.pop_churn_events():
                 app.demo.add_log(lvl, src, txt)
                 app.set_msg(f"{src}: {txt}")
+                force_draw = True
             if app.live and app.churn_worker is not None:
                 run_now = bool(app.demo.running)
                 app.sync_churn(run_now, str(getattr(app.demo, "phase_kind", "") or ""), prev_run_active)
@@ -5618,66 +5652,79 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
                 dver, dnew = data_poller.pop_update(alldata_version)
                 if dver != alldata_version:
                     alldata_version = dver
+                    force_draw = True
                     if dnew is not None:
                         alldata_cache = dnew
 
-            height, width = stdscr.getmaxyx()
-            app.view_w, app.view_h = width, height
-            if width >= MIN_W and height >= MIN_H:
-                if getattr(app, "data_mode", False):
-                    frame, max_scroll = compose_alldata_frame(
-                        app.demo, alldata_cache, width, height,
-                        scroll=app.data_scroll, message=app.message,
-                    )
-                    app.data_max_scroll = max_scroll
-                    if app.data_scroll > max_scroll:
-                        app.data_scroll = max_scroll
-                else:
-                    display_demo = app.frozen_snapshot if (app.frozen and app.frozen_snapshot) else app.demo
-                    frame = compose_frame(
-                        display_demo, width, height,
-                        focus=app.focus, log_follow=app.log_follow, log_scroll=app.log_scroll,
-                        center_scroll=app.center_scroll,
-                        events_follow=app.events_follow, events_scroll=app.events_scroll,
-                        command_mode=app.command_mode, command_text=app.command_text,
-                        message=app.message, frozen=app.frozen,
-                        stop_armed=(now - app.stop_armed_at < 2.0) if app.stop_armed_at else False,
-                        history=app.history, probe_view=app.probe_view,
-                    )
-                stdscr.erase()
-                for y, row in enumerate(frame):
-                    if y >= height:
-                        break
-                    x = 0
-                    for s in row:
-                        if x >= width:
+            # Redraw throttle: full-screen 220x70 Unicode frames at 60 ms cost iTerm2's Metal
+            # renderer ~45% CPU. Redraw on input/state changes immediately, otherwise at most
+            # 4 fps during an active run / command mode and 2 fps in monitor/idle. Clocks advance
+            # at the redraw cadence; event/log timestamps stay ms/centisecond accurate.
+            ui_active = bool(app.demo.running or app.command_mode or app.show_help or app.key_test_active
+                             or app.frozen or app.stop_armed_at)
+            draw_interval = 0.25 if ui_active else 0.5
+            if force_draw or (now - last_draw) >= draw_interval:
+                height, width = stdscr.getmaxyx()
+                app.view_w, app.view_h = width, height
+                if width >= MIN_W and height >= MIN_H:
+                    if getattr(app, "data_mode", False):
+                        frame, max_scroll = compose_alldata_frame(
+                            app.demo, alldata_cache, width, height,
+                            scroll=app.data_scroll, message=app.message,
+                        )
+                        app.data_max_scroll = max_scroll
+                        if app.data_scroll > max_scroll:
+                            app.data_scroll = max_scroll
+                    else:
+                        display_demo = app.frozen_snapshot if (app.frozen and app.frozen_snapshot) else app.demo
+                        frame = compose_frame(
+                            display_demo, width, height,
+                            focus=app.focus, log_follow=app.log_follow, log_scroll=app.log_scroll,
+                            center_scroll=app.center_scroll,
+                            events_follow=app.events_follow, events_scroll=app.events_scroll,
+                            command_mode=app.command_mode, command_text=app.command_text,
+                            message=app.message, frozen=app.frozen,
+                            stop_armed=(now - app.stop_armed_at < 2.0) if app.stop_armed_at else False,
+                            history=app.history, probe_view=app.probe_view,
+                        )
+                    stdscr.erase()
+                    for y, row in enumerate(frame):
+                        if y >= height:
                             break
-                        try:
-                            stdscr.addstr(y, x, s.text[:max(0, width - x)], attrs.for_style(s.style))
-                        except curses.error:
-                            pass
-                        x += len(s.text)
-                stdscr.noutrefresh()
-                if app.show_help:
-                    draw_help(stdscr, attrs, height, width)
-                elif app.key_test_active:
-                    draw_key_test(stdscr, attrs, app, height, width)
-                curses.doupdate()
-            else:
-                stdscr.erase()
-                try:
-                    msg = f"heckler-tui needs at least {MIN_W}x{MIN_H} (now {width}x{height}) — resize or press q"
-                    stdscr.addstr(0, 0, msg, attrs.for_style("warn"))
-                except curses.error:
-                    pass
-                stdscr.noutrefresh()
-                curses.doupdate()
+                        x = 0
+                        for s in row:
+                            if x >= width:
+                                break
+                            try:
+                                stdscr.addstr(y, x, s.text[:max(0, width - x)], attrs.for_style(s.style))
+                            except curses.error:
+                                pass
+                            x += len(s.text)
+                    stdscr.noutrefresh()
+                    if app.show_help:
+                        draw_help(stdscr, attrs, height, width)
+                    elif app.key_test_active:
+                        draw_key_test(stdscr, attrs, app, height, width)
+                    curses.doupdate()
+                else:
+                    stdscr.erase()
+                    try:
+                        msg = f"heckler-tui needs at least {MIN_W}x{MIN_H} (now {width}x{height}) — resize or press q"
+                        stdscr.addstr(0, 0, msg, attrs.for_style("warn"))
+                    except curses.error:
+                        pass
+                    stdscr.noutrefresh()
+                    curses.doupdate()
+
+                last_draw = now
+                force_draw = False
 
             ch = stdscr.getch()
             if ch == -1:
                 continue
             if app.handle_key(ch, now):
                 break
+            force_draw = True
         # proper quit (q / quit): stop app churn, return phone to HOME if needed, stop run + agent
         if poller is not None:
             poller.stop()

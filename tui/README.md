@@ -362,3 +362,10 @@ replaced by a live ADB/socket backend without touching the layout.
   plugin health, reports trace coverage, and prints a heuristic layer hint (`system_layer`,
   `app_layer`, `capture_layer`, `unclear`). Requires `trace_processor_shell` on the analysis host
   (auto-detected under `~/.local/share/perfetto/prebuilts/`, override with `--tp`).
+
+- Dual clock (TUI 2.9.8) — the top-right large clock now shows wall time (white, label `WALL`)
+  next to the run-relative clock (teal, label `RUN`, `HH:MM:SS.cc` since run start), matching the
+  timestamps used in the status log, gaps and events.
+- Redraw throttle (TUI 2.9.8) — full-screen frames are redrawn on key/state changes immediately,
+  otherwise at most 4 fps during an active run / command mode and 2 fps in monitor/idle (previously
+  every 60 ms unconditionally, which kept iTerm2's Metal renderer at high CPU).
