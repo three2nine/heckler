@@ -106,6 +106,7 @@ object Engine {
     private var listening: ListeningConfig = ListeningConfig()
     private var effectiveButtonMode: String = "foreground"
     private var reduceEffects: Boolean = false
+    private var runNetworkUrls: String = ""
     private var effectiveAutoCfg: AutoConfig? = null
     private var effectiveAutoOptions: AutoOptions = AutoOptions()
 
@@ -147,10 +148,12 @@ object Engine {
     private val events = ArrayList<EventRecord>()
     private var eventSeq = 0
     private val gaps = ArrayList<GapRecord>()
+    private val monitorGaps = ArrayList<GapRecord>()
     private var gapSeq = 0
     private val audioStops = ArrayList<AudioStopRecord>()
     private var audioStopSeq = 0
     private val markers = ArrayList<MarkerRecord>()
+    private val monitorMarkers = ArrayList<MarkerRecord>()
     private val violations = ArrayList<ViolationRecord>()
     private val trimEvents = ArrayList<Pair<Long, Int>>()
     private var safetyOk = true
@@ -167,6 +170,43 @@ object Engine {
     private var monitorMemOn = false
     private var monitorStressConfigured = false
     @Volatile private var currentDbfs: Float? = null
+
+    // Phase attribution captured at gap start so a step boundary during the gap cannot move it.
+    private data class GapContext(
+        val phaseKind: String,
+        val phaseText: String,
+        val stressor: String?,
+        val level: Float?,
+        val isSham: Boolean,
+        val combo: List<String>,
+        val comboLevels: List<Float>,
+        val trialNo: Int,
+        val intensities: Map<String, Float>
+    )
+
+    private var gapStartCtx: GapContext? = null
+    private var gapStartWallMs = 0L
+    private var runStartMonoNanos = 0L
+    private var pluginRecorder: PluginRunRecorder? = null
+
+    // Run context (target app / content, supplied by the host TUI or adb extras) and
+    // OS-layer counters (adb dumpsys of audio_flinger / bluetooth / media_session) pushed at ~2.5 s.
+    private data class PendingRunContext(
+        val targetApp: String,
+        val targetLabel: String,
+        val contentKind: String,
+        val contentLabel: String,
+        val operator: String,
+        val perfettoTrace: String
+    )
+    private var pendingRunContext: PendingRunContext? = null
+    private var runCtxTargetApp = ""
+    private var runCtxTargetLabel = ""
+    private var runCtxContentKind = ""
+    private var runCtxContentLabel = ""
+    private var runCtxOperator = ""
+    private var runCtxPerfettoTrace = ""
+    private val osSamples = ArrayList<JSONObject>()
 
     private var clipboardAtWall = 0L
     private var clipboardKind = ""
@@ -247,6 +287,7 @@ object Engine {
             this.listening = listening
             this.effectiveButtonMode = buttonMode
             this.reduceEffects = reduceEffects
+            this.runNetworkUrls = cfg[Stressors.NETWORK]?.options?.get("urls") ?: ""
             this.autoController = null
             for (id in Stressors.ALL) {
                 val mc = cfg[id] ?: ManualModuleConfig()
@@ -304,6 +345,7 @@ object Engine {
             this.listening = listening
             this.effectiveButtonMode = buttonMode
             this.reduceEffects = reduceEffects
+            this.runNetworkUrls = networkUrls
             for (id in Stressors.ALL) {
                 configureModule(id, autoOptionsFor(id, options, networkUrls))
             }
@@ -346,16 +388,29 @@ object Engine {
         }
         runId = id
         runStartMono = now
+        runStartMonoNanos = SystemClock.elapsedRealtimeNanos()
         runStartWall = System.currentTimeMillis()
+        val pendingCtx = pendingRunContext
+        pendingRunContext = null
+        runCtxTargetApp = pendingCtx?.targetApp ?: ""
+        runCtxTargetLabel = pendingCtx?.targetLabel ?: ""
+        runCtxContentKind = pendingCtx?.contentKind ?: ""
+        runCtxContentLabel = pendingCtx?.contentLabel ?: ""
+        runCtxOperator = pendingCtx?.operator ?: ""
+        runCtxPerfettoTrace = pendingCtx?.perfettoTrace ?: ""
+        pluginRecorder = PluginRunRecorder(runStartMonoNanos, runCtxTargetApp)
+        osSamples.clear()
+        Paths.writeAtomic(Paths.file(appCtx, "os_counters.jsonl"), "")
+        gapStartCtx = null
         running = true
         finished = false
         stopping = false
         finishReason = ""
         pendingStopReason = ""
         events.clear(); eventSeq = 0
-        gaps.clear(); gapSeq = 0
+        gaps.clear(); monitorGaps.clear(); gapSeq = 0
         audioStops.clear(); audioStopSeq = 0
-        markers.clear()
+        markers.clear(); monitorMarkers.clear()
         violations.clear(); trimEvents.clear()
         allSamples.clear(); ring.clear()
         sampleSeq = 0
@@ -386,6 +441,7 @@ object Engine {
         // fresh live files
         Paths.writeAtomic(Paths.file(appCtx, "telemetry.jsonl"), "")
         Paths.writeAtomic(Paths.file(appCtx, "events.jsonl"), "")
+        Paths.writeAtomic(Paths.file(appCtx, "probes.jsonl"), "")
         return now
     }
 
@@ -395,6 +451,39 @@ object Engine {
         rampStart[id] = now
         rampDurMs[id] = (rampSec.coerceAtLeast(0f) * 1000f).toLong()
         effectiveTargets[id] = level
+    }
+
+    private fun currentGapContextLocked(): GapContext {
+        val cur = currentStep
+        return if (running && mode == RunMode.AUTO && cur != null) {
+            GapContext(
+                phaseKind = cur.kind.name.lowercase(),
+                phaseText = cur.title,
+                stressor = cur.stressor,
+                level = cur.level.takeIf { it > 0f },
+                isSham = cur.isSham,
+                combo = cur.combo,
+                comboLevels = cur.comboLevels,
+                trialNo = cur.trialNo,
+                intensities = intensities.toMap()
+            )
+        } else if (running) {
+            val stoppingNow = stopping
+            GapContext(
+                phaseKind = if (stoppingNow) "ramp_down" else "manual",
+                phaseText = if (stoppingNow) "ramp-down — stopping stress" else manualTitle(),
+                stressor = null, level = null, isSham = false,
+                combo = emptyList(), comboLevels = emptyList(), trialNo = 0,
+                intensities = intensities.toMap()
+            )
+        } else {
+            GapContext(
+                phaseKind = "monitor", phaseText = "monitor mode",
+                stressor = null, level = null, isSham = false,
+                combo = emptyList(), comboLevels = emptyList(), trialNo = 0,
+                intensities = intensities.toMap()
+            )
+        }
     }
 
     private fun beginAutoStep(step: AutoStep, now: Long) {
@@ -648,6 +737,15 @@ object Engine {
         ring.addLast(s)
         while (ring.size > RING_SIZE) ring.removeFirst()
         Paths.appendLine(Paths.file(appCtx, "telemetry.jsonl"), s.toJson().toString())
+        // plugin telemetry is optional: sample it at the same 1 Hz into probes.jsonl + a run summary
+        try {
+            val rec = pluginRecorder
+            if (rec != null) {
+                val lines = rec.tick(tMs, ProbeStore.snapshot())
+                for (line in lines) Paths.appendLine(Paths.file(appCtx, "probes.jsonl"), line)
+            }
+        } catch (_: Exception) {
+        }
         var changed = false
         for (e in events) {
             if (!e.snapshotComplete && tMs >= e.tMs + SNAPSHOT_AFTER_MS) {
@@ -779,6 +877,16 @@ object Engine {
             }
         } catch (_: Exception) {
         }
+        val pluginTelemetry = try {
+            val rec = pluginRecorder
+            if (rec != null) {
+                val lines = rec.tick(tMs, ProbeStore.snapshot())
+                for (line in lines) Paths.appendLine(Paths.file(appCtx, "probes.jsonl"), line)
+                rec.toJson()
+            } else JSONObject().put("available", false)
+        } catch (_: Exception) {
+            JSONObject().put("available", false)
+        }
         for (e in events) {
             if (!e.snapshotComplete) {
                 e.postSnapshot = allSamples.filter { it.tMs > e.tMs && it.tMs <= e.tMs + SNAPSHOT_AFTER_MS }
@@ -789,6 +897,8 @@ object Engine {
         val effectiveReason = reason.ifEmpty { pendingStopReason.ifEmpty { "stopped" } }
         running = false
         monitorStartMono = now
+        monitorGaps.clear()
+        monitorMarkers.clear()
         finished = true
         stopping = false
         finishReason = effectiveReason
@@ -804,6 +914,7 @@ object Engine {
         // close any still-open target-audio stop as unrecovered at run end
         for (rec in audioStops) {
             if (rec.tEndMs == null) {
+                rec.tEndMs = tMs
                 rec.durationMs = (tMs - rec.tStartMs).coerceAtLeast(0L)
                 rec.recovered = false
             }
@@ -813,8 +924,19 @@ object Engine {
         val first = samplesSnap.firstOrNull()
         val last = samplesSnap.lastOrNull()
         val thresholds = c?.thresholds() ?: emptyList()
-        val conclusion = c?.conclusion()
+        val gapAnalysis = GapEvaluator.analyze(gapsSnap, c?.cfg?.confirmHits ?: 2)
+        val conclusion = c?.conclusion(gapAnalysis)
         val effCfg = effectiveAutoCfg
+        val osCounters = osCountersSummary()
+        val runContext = JSONObject()
+            .put("targetApp", runCtxTargetApp)
+            .put("targetLabel", runCtxTargetLabel)
+            .put("contentKind", runCtxContentKind)
+            .put("contentLabel", runCtxContentLabel)
+            .put("operator", runCtxOperator)
+            .put("perfettoTrace", runCtxPerfettoTrace)
+            .put("captureState", captureStateText)
+            .put("pluginAvailable", pluginTelemetry.optBoolean("available", false))
         val artifacts = RunArtifacts(
             runId = runId ?: "unknown",
             mode = mode ?: RunMode.MANUAL,
@@ -829,9 +951,14 @@ object Engine {
             listening = listening,
             effectiveButtonMode = effectiveButtonMode,
             reduceEffects = reduceEffects,
+            networkUrls = runNetworkUrls,
             captureState = captureStateText,
             thresholds = thresholds,
             conclusion = conclusion,
+            gapAnalysis = gapAnalysis,
+            pluginTelemetry = pluginTelemetry,
+            runContext = runContext,
+            osCounters = osCounters,
             combos = c?.combosJson() ?: JSONArray(),
             combosSkippedReason = c?.combosSkippedReason ?: "",
             events = eventsSnap,
@@ -1019,19 +1146,131 @@ object Engine {
         }
     }
 
-    /** External timeline marker (e.g. host-side app launch / HOME / camera churn during a run). */
+    /** Supplying the next run's context (target app + content label); consumed by the next prepareRun. */
+    fun setNextRunContext(targetApp: String?, targetLabel: String?, contentKind: String?, contentLabel: String?, operator: String?, perfettoTrace: String? = null) {
+        synchronized(lock) {
+            pendingRunContext = PendingRunContext(
+                targetApp = (targetApp ?: "").trim().take(80),
+                targetLabel = (targetLabel ?: "").trim().take(120),
+                contentKind = (contentKind ?: "").trim().lowercase().take(24),
+                contentLabel = (contentLabel ?: "").trim().take(160),
+                operator = (operator ?: "").trim().take(24),
+                perfettoTrace = (perfettoTrace ?: "").trim().take(80)
+            )
+        }
+    }
+
+    /**
+     * OS-layer counter sample pushed by the host TUI during a run (~2.5 s) from adb dumpsys:
+     * audio_flinger raw underrun counters, bluetooth A2DP connection state, active media session,
+     * audio focus holder, started playback configs (dumpsys audio).
+     * Stored with run-relative monotonic time, appended to os_counters.jsonl, summarised in the report.
+     */
+    fun recordOsSample(payload: String): String {
+        val obj = try {
+            JSONObject(payload)
+        } catch (e: Exception) {
+            return "ignored (invalid json)"
+        }
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            if (!running) return "ignored (no active run)"
+            val tMs = (now - runStartMono).coerceAtLeast(0L)
+            val sample = JSONObject().put("tMs", tMs).put("wallMs", System.currentTimeMillis())
+            for (k in listOf("afPartial", "afEmpty", "afTracks", "playersStarted")) {
+                if (obj.has(k) && !obj.isNull(k)) sample.put(k, obj.optLong(k, 0L))
+            }
+            for (k in listOf("bt", "btOn", "btName", "mediaApp", "mediaState", "mediaTitle", "focusApp", "focusGain")) {
+                val v = obj.optString(k, "").trim()
+                if (v.isNotEmpty()) sample.put(k, v.take(60))
+            }
+            osSamples.add(sample)
+            while (osSamples.size > 1500) osSamples.removeAt(0)
+            Paths.appendLine(Paths.file(appCtx, "os_counters.jsonl"), sample.toString())
+            return "accepted os sample #${osSamples.size} at t=${tMs}ms"
+        }
+    }
+
+    private fun osCountersSummary(): JSONObject {
+        if (osSamples.isEmpty()) {
+            return JSONObject().put("available", false)
+                .put("note", "no OS-layer counter samples received during this run (host TUI not sending os_sample)")
+        }
+        val first = osSamples.first()
+        val last = osSamples.last()
+        val out = JSONObject()
+            .put("available", true)
+            .put("samples", osSamples.size)
+            .put("firstTMs", first.optLong("tMs", 0L))
+            .put("lastTMs", last.optLong("tMs", 0L))
+        for (k in listOf("afPartial", "afEmpty", "afTracks", "playersStarted")) {
+            var minV = Long.MAX_VALUE
+            var maxV = Long.MIN_VALUE
+            var firstV: Long? = null
+            var lastV: Long? = null
+            var any = false
+            for (s in osSamples) {
+                if (!s.has(k)) continue
+                any = true
+                val v = s.optLong(k, 0L)
+                if (firstV == null) firstV = v
+                lastV = v
+                if (v < minV) minV = v
+                if (v > maxV) maxV = v
+            }
+            if (any) {
+                out.put("${k}First", firstV ?: 0L)
+                out.put("${k}Last", lastV ?: 0L)
+                out.put("${k}Delta", (lastV ?: 0L) - (firstV ?: 0L))
+                out.put("${k}Max", maxV)
+            }
+        }
+        for (k in listOf("bt", "btOn", "btName", "mediaApp", "mediaState", "mediaTitle", "focusApp", "focusGain")) {
+            val vals = osSamples.mapNotNull { s -> if (s.has(k)) s.optString(k, "").takeIf { it.isNotEmpty() } else null }
+            if (vals.isNotEmpty()) {
+                val distinct = vals.distinct()
+                out.put("${k}First", distinct.first())
+                out.put("${k}Last", distinct.last())
+                if (distinct.size > 1) out.put("${k}Changes", JSONArray(distinct))
+            }
+        }
+        val titleChanges = out.optJSONArray("mediaTitleChanges")
+        if (titleChanges != null && titleChanges.length() > 1) {
+            out.put("contentChanged", true)
+            out.put("contentWarning", "media title changed during run (${titleChanges.optString(0)} → ${titleChanges.optString(titleChanges.length() - 1)}); results may not be comparable")
+        }
+        return out
+    }
+
+    /**
+     * External timeline marker (e.g. host-side app launch / HOME / camera churn).
+     * During a run it joins the run's markers; outside a run (monitor mode) it goes into a
+     * bounded ring and is persisted to monitor_log.jsonl so monitor evidence survives quit/force-stop.
+     */
     fun registerMarker(type: String, detail: String): String {
         val now = SystemClock.elapsedRealtime()
         synchronized(lock) {
-            if (!running || stopping) return "ignored (not running or stopping)"
-            val tMs = (now - runStartMono).coerceAtLeast(0L)
+            if (running && stopping) return "ignored (stopping)"
             val t = type.trim().take(32).ifEmpty { "marker" }
             val d = detail.trim().take(180)
-            markers.add(MarkerRecord(tMs, SystemClock.elapsedRealtimeNanos(), System.currentTimeMillis(), t, d))
-            Log.i(TAG, "marker [$t] t=${tMs}ms $d")
+            if (running) {
+                val tMs = (now - runStartMono).coerceAtLeast(0L)
+                val rec = MarkerRecord(tMs, SystemClock.elapsedRealtimeNanos(), System.currentTimeMillis(), t, d)
+                markers.add(rec)
+                Log.i(TAG, "marker [$t] t=${tMs}ms $d")
+                writeStateFile(now)
+                publishUi(now)
+                return "accepted marker $t at t=${tMs}ms"
+            }
+            val mStart = if (monitorStartMono != 0L) monitorStartMono else now
+            val rec = MarkerRecord((now - mStart).coerceAtLeast(0L), SystemClock.elapsedRealtimeNanos(), System.currentTimeMillis(), t, d)
+            monitorMarkers.add(rec)
+            while (monitorMarkers.size > 200) monitorMarkers.removeAt(0)
+            MonitorLog.appendMarker(appCtx, rec)
+            Log.i(TAG, "marker (monitor) [$t] t=${rec.tMs}ms $d")
             writeStateFile(now)
             publishUi(now)
-            return "accepted marker $t at t=${tMs}ms"
+            return "accepted monitor marker $t at t=${rec.tMs}ms"
         }
     }
 
@@ -1358,16 +1597,31 @@ object Engine {
             .put("id", g.id)
             .put("tStartMs", g.tStartMs).put("tEndMs", g.tEndMs).put("durationMs", g.durationMs)
             .put("minDbfs", round1(g.minDbfs)).put("phaseText", g.phaseText).put("wallMs", g.wallMs)
+            .put("phaseKind", g.phaseKind)
+            .put("stepStressor", g.stepStressor ?: JSONObject.NULL)
+            .put("stepLevel", g.stepLevel?.let { round1(it) } ?: JSONObject.NULL)
+            .put("isSham", g.isSham)
+            .put("combo", JSONArray(g.combo))
+            .put("comboLevels", JSONArray(g.comboLevels.map { round1(it) }))
+            .put("trialNo", g.trialNo)
+            .put("monoStartMs", g.monoStartMs).put("monoEndMs", g.monoEndMs).put("startWallMs", g.startWallMs)
+        // Keep run gaps and monitor-epoch gaps strictly separate: while a monitor capture is
+        // active outside a run, expose the monitor list; otherwise expose the run's (or last run's)
+        // gaps. Both use different time bases and must never be mixed in one list.
+        val visibleGaps = if (!running && detector != null) monitorGaps else gaps
         val recentGaps = JSONArray()
-        for (g in gaps.takeLast(50)) recentGaps.put(gapJson(g))
-        o.put("objectiveGaps", JSONObject().put("count", gaps.size)
-            .put("last", gaps.lastOrNull()?.let { gapJson(it) } ?: JSONObject.NULL)
+        for (g in visibleGaps.takeLast(50)) recentGaps.put(gapJson(g))
+        o.put("objectiveGaps", JSONObject().put("count", visibleGaps.size)
+            .put("last", visibleGaps.lastOrNull()?.let { gapJson(it) } ?: JSONObject.NULL)
             .put("recent", recentGaps))
         val openStop = activeAudioStop()
         o.put("audioStopActive", openStop != null)
         o.put("audioStopElapsedMs", openStop?.let { (tMs - it.tStartMs).coerceAtLeast(0L) } ?: 0L)
         o.put("audioStops", JSONArray().also { arr -> audioStops.forEach { arr.put(it.toJson()) } })
         o.put("markers", JSONArray().also { arr -> markers.forEach { arr.put(it.toJson()) } })
+        o.put("monitorMarkers", JSONArray().also { arr -> monitorMarkers.forEach { arr.put(it.toJson()) } })
+        o.put("monitorLog", JSONObject().put("file", MonitorLog.FILE).put("prevFile", MonitorLog.PREV_FILE)
+            .put("markers", monitorMarkers.size).put("gaps", monitorGaps.size))
         o.put("safety", JSONObject().put("ok", safetyOk).put("status", safetyText).put("violations", JSONArray(violations.map { JSONObject().put("tMs", it.tMs).put("reason", it.reason) })))
         o.put("capture", JSONObject().put("state", captureStateText).put("listening", captureListening).put("gapActive", gapActive).put("dbfs", currentDbfs?.let { round1(it) } ?: JSONObject.NULL))
         o.put("thresholds", thresholdsJson(c))
@@ -1546,13 +1800,23 @@ object Engine {
             try {
                 Paths.runsDir(appCtx).listFiles()?.forEach { it.deleteRecursively() }
                 listOf(
-                    "report.json", "report.pdf", "report.txt", "telemetry.csv", "events.csv", "thresholds.csv",
-                    "telemetry.jsonl", "events.jsonl", "state.json"
+                    "report.json", "report.pdf", "report.txt", "telemetry.csv", "events.csv", "thresholds.csv", "gaps.csv",
+                    "telemetry.jsonl", "events.jsonl", "probes.jsonl", "os_counters.jsonl", "state.json"
                 ).forEach { File(Paths.root(appCtx), it).delete() }
+                MonitorLog.clear(appCtx)
                 _report.value = null
                 finished = false
                 runId = null
                 mode = null
+                events.clear(); eventSeq = 0
+                gaps.clear(); monitorGaps.clear(); gapSeq = 0
+                audioStops.clear(); audioStopSeq = 0
+                markers.clear(); monitorMarkers.clear()
+                violations.clear(); trimEvents.clear()
+                allSamples.clear(); ring.clear()
+                osSamples.clear()
+                pendingRunContext = null
+                autoController = null
                 _ui.value = UiState(
                     finished = false,
                     phaseTitle = "idle",
@@ -1583,9 +1847,17 @@ object Engine {
 
     fun startCapture(resultCode: Int, data: Intent): Boolean {
         val now = SystemClock.elapsedRealtime()
+        val oldDetector = synchronized(lock) {
+            val d = detector
+            detector = null
+            d
+        }
+        try {
+            oldDetector?.stop()
+        } catch (_: Exception) {
+        }
         synchronized(lock) {
             try {
-                stopCaptureInternal()
                 val mpm = appCtx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                 val projection = mpm.getMediaProjection(resultCode, data)
                 if (projection == null) {
@@ -1597,9 +1869,10 @@ object Engine {
                 }
                 gapActive = false
                 if (!running) {
-                    // monitor mode: gaps are recorded live in gaps[] until a test run starts
+                    // monitor mode: gaps are recorded live in monitorGaps[] until a test run starts
                     monitorStartMono = now
                     gaps.clear()
+                    monitorGaps.clear()
                     gapSeq = 0
                 }
                 val det = AudioGapDetector(appCtx, projection, object : AudioGapDetector.Listener {
@@ -1626,15 +1899,24 @@ object Engine {
                     }
 
                     override fun onGapStart(monoMs: Long) {
-                        synchronized(lock) { gapActive = true }
+                        val wall = System.currentTimeMillis()
+                        synchronized(lock) {
+                            gapActive = true
+                            gapStartCtx = currentGapContextLocked()
+                            gapStartWallMs = wall
+                        }
                     }
 
                     override fun onGapEnd(startMonoMs: Long, endMonoMs: Long, durationMs: Long, minDbfs: Float) {
                         val t = SystemClock.elapsedRealtime()
+                        val wallEnd = System.currentTimeMillis()
                         synchronized(lock) {
                             gapActive = false
+                            val ctx = gapStartCtx ?: currentGapContextLocked()
+                            gapStartCtx = null
+                            val wallStart = if (gapStartWallMs > 0L) gapStartWallMs else wallEnd - durationMs
                             if (!running) {
-                                // monitor mode without an active run: record and expose via objectiveGaps
+                                // monitor mode without an active run: record, persist and expose via objectiveGaps
                                 val mStart = if (monitorStartMono != 0L) monitorStartMono else t
                                 val startRel = (startMonoMs - mStart).coerceAtLeast(0L)
                                 val endRel = (endMonoMs - mStart).coerceAtLeast(startRel)
@@ -1644,13 +1926,27 @@ object Engine {
                                     tEndMs = endRel,
                                     durationMs = durationMs,
                                     minDbfs = minDbfs,
-                                    phaseText = "monitor mode",
-                                    intensities = emptyMap(),
-                                    wallMs = System.currentTimeMillis()
+                                    phaseText = ctx.phaseText.ifEmpty { "monitor mode" },
+                                    intensities = ctx.intensities,
+                                    wallMs = wallEnd,
+                                    phaseKind = ctx.phaseKind.ifEmpty { "monitor" },
+                                    stepStressor = ctx.stressor,
+                                    stepLevel = ctx.level,
+                                    isSham = ctx.isSham,
+                                    combo = ctx.combo,
+                                    comboLevels = ctx.comboLevels,
+                                    trialNo = ctx.trialNo,
+                                    monoStartMs = startMonoMs,
+                                    monoEndMs = endMonoMs,
+                                    startWallMs = wallStart
                                 )
-                                gaps.add(rec)
-                                while (gaps.size > 200) gaps.removeAt(0)
+                                monitorGaps.add(rec)
+                                while (monitorGaps.size > 200) monitorGaps.removeAt(0)
+                                MonitorLog.appendGap(appCtx, rec)
                                 Log.i(TAG, "objective gap (monitor) #${rec.id} at ${startRel}ms lasting ${durationMs}ms (min ${"%.1f".format(minDbfs)} dBFS)")
+                                // flush live state now instead of waiting up to 5 s for the idle state write
+                                publishUi(t)
+                                writeStateFile(t)
                                 return@synchronized
                             }
                             val startMs = (startMonoMs - runStartMono).coerceAtLeast(0L)
@@ -1662,12 +1958,22 @@ object Engine {
                                 tEndMs = endMs,
                                 durationMs = durationMs,
                                 minDbfs = minDbfs,
-                                phaseText = if (mode == RunMode.AUTO) (currentStep?.title ?: "") else manualTitle(),
-                                intensities = intensities.toMap(),
-                                wallMs = System.currentTimeMillis()
+                                phaseText = ctx.phaseText.ifEmpty { if (mode == RunMode.AUTO) (currentStep?.title ?: "") else manualTitle() },
+                                intensities = ctx.intensities,
+                                wallMs = wallEnd,
+                                phaseKind = ctx.phaseKind,
+                                stepStressor = ctx.stressor,
+                                stepLevel = ctx.level,
+                                isSham = ctx.isSham,
+                                combo = ctx.combo,
+                                comboLevels = ctx.comboLevels,
+                                trialNo = ctx.trialNo,
+                                monoStartMs = startMonoMs,
+                                monoEndMs = endMonoMs,
+                                startWallMs = wallStart
                             )
                             gaps.add(rec)
-                            Log.i(TAG, "objective gap #${rec.id} at ${startMs}ms lasting ${durationMs}ms (min ${"%.1f".format(minDbfs)} dBFS)")
+                            Log.i(TAG, "objective gap #${rec.id} at ${startMs}ms lasting ${durationMs}ms (min ${"%.1f".format(minDbfs)} dBFS) phase='${rec.phaseText}'")
                         }
                     }
                 })
@@ -1689,23 +1995,35 @@ object Engine {
 
     fun stopCapture() {
         val now = SystemClock.elapsedRealtime()
+        // Stop the detector outside the engine lock: its thread may call back into the engine
+        // while stopping, and joining it while holding the lock used to stall ~0.8 s and publish
+        // a stale state label.
+        val det = synchronized(lock) {
+            val d = detector
+            detector = null
+            d
+        }
+        try {
+            det?.stop()
+        } catch (_: Exception) {
+        }
         synchronized(lock) {
-            stopCaptureInternal()
             captureStateText = "tap-only (objective detection off)"
             captureListening = false
             gapActive = false
             currentDbfs = null
-            if (running) publishUi(now)
+            publishUi(now)
             writeStateFile(now)
         }
     }
 
     private fun stopCaptureInternal() {
+        val det = detector
+        detector = null
         try {
-            detector?.stop()
+            det?.stop()
         } catch (_: Exception) {
         }
-        detector = null
         gapActive = false
     }
 

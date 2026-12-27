@@ -3,6 +3,7 @@ package dev.stefan.heckler.service
 import android.content.Context
 import android.content.Intent
 import dev.stefan.heckler.engine.AutoConfig
+import dev.stefan.heckler.engine.Engine
 import dev.stefan.heckler.engine.AutoOptions
 import dev.stefan.heckler.engine.ManualModuleConfig
 import dev.stefan.heckler.engine.SettingsStore
@@ -63,6 +64,12 @@ object AdbStarter {
                 cfg[id] = base.copy(enabled = false)
             }
         }
+        Engine.setNextRunContext(
+            intent.getStringExtra("target_app"), intent.getStringExtra("target_label"),
+            intent.getStringExtra("content_kind"), intent.getStringExtra("content_label"),
+            intent.getStringExtra("operator") ?: "adb",
+            intent.getStringExtra("perfetto_trace")
+        )
         val err = Control.startManualRun(ctx, settings, cfg)
         return if (err.isEmpty()) "started manual: " + ids.joinToString(",") { "$it=${cfg[it]?.intensity}%" } else err
     }
@@ -93,6 +100,12 @@ object AdbStarter {
             cpuLoad = intent.getStringExtra("cpu_load")?.takeIf { it in listOf("mixed", "int", "float", "branch", "cache") } ?: baseOpt.cpuLoad,
             memoryFloorMb = (num(intent, "memory_floor")?.toInt() ?: baseOpt.memoryFloorMb).coerceIn(0, 4000),
             storageSizeMb = (num(intent, "storage_size")?.toInt() ?: baseOpt.storageSizeMb).coerceIn(16, 512)
+        )
+        Engine.setNextRunContext(
+            intent.getStringExtra("target_app"), intent.getStringExtra("target_label"),
+            intent.getStringExtra("content_kind"), intent.getStringExtra("content_label"),
+            intent.getStringExtra("operator") ?: "adb",
+            intent.getStringExtra("perfetto_trace")
         )
         val err = Control.startAutoRun(ctx, settings, cfg, opt)
         return if (err.isEmpty()) {

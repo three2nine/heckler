@@ -288,7 +288,19 @@ data class GapRecord(
     val minDbfs: Float,
     val phaseText: String,
     val intensities: Map<String, Float>,
-    val wallMs: Long
+    val wallMs: Long,
+    // Phase attribution captured when the gap started (structured copy of the active step).
+    val phaseKind: String = "",
+    val stepStressor: String? = null,
+    val stepLevel: Float? = null,
+    val isSham: Boolean = false,
+    val combo: List<String> = emptyList(),
+    val comboLevels: List<Float> = emptyList(),
+    val trialNo: Int = 0,
+    // Absolute clocks for persistence/alignment (monotonic elapsedRealtime ms + wall clock ms).
+    val monoStartMs: Long = 0L,
+    val monoEndMs: Long = 0L,
+    val startWallMs: Long = 0L
 )
 
 data class EventRecord(
@@ -382,6 +394,7 @@ data class StressorThreshold(
     val screenTaps: Int,
     val shamTaps: Int,
     val shamDone: Boolean,
+    val soakDone: Boolean = false,
     val maxLevelTested: Float?,
     val reproducible: Boolean,
     val outcome: String,

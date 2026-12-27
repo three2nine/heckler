@@ -59,7 +59,7 @@ object ReportWriter {
         val root = Paths.root(ctx)
 
         // raw streams already on disk at the files root
-        for (n in listOf("telemetry.jsonl", "events.jsonl")) {
+        for (n in listOf("telemetry.jsonl", "events.jsonl", "probes.jsonl", "os_counters.jsonl")) {
             val src = File(root, n)
             if (src.exists()) {
                 try {
@@ -73,6 +73,7 @@ object ReportWriter {
         File(runDir, "telemetry.csv").writeText(buildTelemetryCsv(a.samples))
         File(runDir, "events.csv").writeText(buildEventsCsv(a.events))
         File(runDir, "thresholds.csv").writeText(buildThresholdsCsv(a))
+        File(runDir, "gaps.csv").writeText(buildGapsCsv(a))
         val pdfOk = try {
             val tmp = File(runDir, "report.pdf.tmp")
             writePdf(tmp, report, a)
@@ -88,7 +89,7 @@ object ReportWriter {
             false
         }
         // latest copies in the files root
-        for (n in listOf("report.json", "report.txt", "report.pdf", "telemetry.csv", "events.csv", "thresholds.csv")) {
+        for (n in listOf("report.json", "report.txt", "report.pdf", "telemetry.csv", "events.csv", "thresholds.csv", "gaps.csv")) {
             val src = File(runDir, n)
             if (src.exists()) {
                 try {
@@ -102,7 +103,8 @@ object ReportWriter {
         }
         val files = listOf(
             "runs/${a.runId}/report.json", "runs/${a.runId}/report.pdf", "runs/${a.runId}/report.txt",
-            "runs/${a.runId}/telemetry.csv", "runs/${a.runId}/events.csv", "runs/${a.runId}/thresholds.csv"
+            "runs/${a.runId}/telemetry.csv", "runs/${a.runId}/events.csv", "runs/${a.runId}/thresholds.csv",
+            "runs/${a.runId}/gaps.csv", "runs/${a.runId}/probes.jsonl", "runs/${a.runId}/os_counters.jsonl"
         )
         return Written(jsonStr, text, files)
     }
@@ -136,6 +138,104 @@ object ReportWriter {
         .put("id", g.id).put("tStartMs", g.tStartMs).put("tEndMs", g.tEndMs).put("durationMs", g.durationMs)
         .put("minDbfs", round1(g.minDbfs)).put("phaseText", g.phaseText)
         .put("intensities", JSONObject().also { j -> g.intensities.forEach { (k, v) -> j.put(k, round1(v)) } })
+        .put("phaseKind", g.phaseKind)
+        .put("stepStressor", g.stepStressor ?: JSONObject.NULL)
+        .put("stepLevel", g.stepLevel?.let { round1(it) } ?: JSONObject.NULL)
+        .put("isSham", g.isSham)
+        .put("combo", JSONArray(g.combo))
+        .put("comboLevels", JSONArray(g.comboLevels.map { round1(it) }))
+        .put("trialNo", g.trialNo)
+        .put("wallMs", g.wallMs).put("startWallMs", g.startWallMs)
+        .put("monoStartMs", g.monoStartMs).put("monoEndMs", g.monoEndMs)
+
+    private fun jsonLevel(o: JSONObject, key: String): String {
+        if (!o.has(key) || o.isNull(key)) return "—"
+        return cleanNumber(o.optDouble(key, 0.0).toFloat()) + "%"
+    }
+
+    private fun pluginSummaryLine(p: JSONObject): String {
+        if (!p.optBoolean("available", false)) {
+            val base = p.optString("note", "").ifEmpty { "not available during this run (plugin-less app or plugin not enabled)" }
+            val ig = p.optJSONArray("ignoredSources") ?: JSONArray()
+            if (ig.length() == 0) return base
+            val igTxt = (0 until ig.length()).mapNotNull { i ->
+                val o = ig.optJSONObject(i) ?: return@mapNotNull null
+                "${o.optString("source")} (${o.optInt("samples")} sample(s))"
+            }.joinToString(", ")
+            return "$base; ignored unrelated plugin source: $igTxt"
+        }
+        val srcs = p.optJSONArray("sources") ?: JSONArray()
+        val parts = ArrayList<String>()
+        for (i in 0 until srcs.length()) {
+            val s = srcs.optJSONObject(i) ?: continue
+            val states = s.optJSONObject("states")
+            val st = states?.keys()?.asSequence()?.joinToString("/") { "${it}×${states.optInt(it)}" } ?: ""
+            val labels = s.optJSONObject("labelsLast") ?: JSONObject()
+            val title = labels.optString("title", "")
+            val mm = s.optJSONObject("metricMin") ?: JSONObject()
+            val mx = s.optJSONObject("metricMax") ?: JSONObject()
+            val buf = if (mm.has("bufferedAheadMs") || mx.has("bufferedAheadMs")) " buffer ${cleanNumber(mm.optDouble("bufferedAheadMs", 0.0).toFloat())}–${cleanNumber(mx.optDouble("bufferedAheadMs", 0.0).toFloat())} ms" else ""
+            val under = if (mx.has("underrunCount")) " underruns ${cleanNumber(mx.optDouble("underrunCount", 0.0).toFloat())}" else ""
+            val ev = s.optJSONObject("eventTypes")
+            val evs = ev?.keys()?.asSequence()?.joinToString("/") { "${it}×${ev.optInt(it)}" } ?: ""
+            var line = "${s.optString("source")}: ${s.optInt("samples")} fresh sample(s), states ${st.ifEmpty { "—" }}$buf$under"
+            if (title.isNotEmpty()) line += ", last content \"$title\""
+            if (evs.isNotEmpty()) line += ", events $evs"
+            parts.add(line)
+        }
+        return if (parts.isEmpty()) "available, no fresh samples during the run" else parts.joinToString("; ")
+    }
+
+    private fun osCountersLine(o: JSONObject?): String {
+        if (o == null || !o.optBoolean("available", false)) return "not available (no os_sample from host TUI)"
+        val parts = ArrayList<String>()
+        parts.add("${o.optInt("samples")} sample(s)")
+        if (o.has("afPartialFirst")) parts.add("flinger partial ${o.optLong("afPartialFirst")}→${o.optLong("afPartialLast")} (+${o.optLong("afPartialDelta")})")
+        if (o.has("afEmptyFirst")) parts.add("empty ${o.optLong("afEmptyFirst")}→${o.optLong("afEmptyLast")} (+${o.optLong("afEmptyDelta")})")
+        if (o.has("afTracksFirst")) parts.add("active tracks max ${o.optLong("afTracksMax")}")
+        if (o.has("btLast")) parts.add("bt ${o.optString("btFirst")}→${o.optString("btLast")}")
+        if (o.has("btOnLast")) parts.add("btOn ${o.optString("btOnLast")}")
+        if (o.has("mediaAppLast")) parts.add("media ${o.optString("mediaAppLast")} ${o.optString("mediaStateLast", "")}".trim())
+        if (o.has("mediaTitleLast")) {
+            val ch = o.optJSONArray("mediaTitleChanges")
+            parts.add(if (ch != null && ch.length() > 1) "title ${o.optString("mediaTitleFirst")}→${o.optString("mediaTitleLast")}" else "title \"${o.optString("mediaTitleLast")}\"")
+        }
+        if (o.has("focusAppLast")) parts.add("focus ${o.optString("focusAppLast")} ${o.optString("focusGainLast", "")}".trim())
+        if (o.has("playersStartedMax")) parts.add("started players max ${o.optLong("playersStartedMax")}")
+        if (o.has("btNameLast")) parts.add("bt name ${o.optString("btNameLast")}")
+        if (o.optBoolean("contentChanged", false)) parts.add("⚠ content changed during run")
+        return parts.joinToString(" · ")
+    }
+
+    private fun runContextLine(rc: JSONObject?): String {
+        if (rc == null || rc.length() == 0) return "not recorded"
+        val app = rc.optString("targetApp", "").ifEmpty { "unknown app" }
+        val label = rc.optString("targetLabel", "").takeIf { it.isNotEmpty() && it != app }
+        val kind = rc.optString("contentKind", "").ifEmpty { "unknown" }
+        val content = rc.optString("contentLabel", "")
+        val op = rc.optString("operator", "")
+        return buildString {
+            append(app)
+            if (label != null) append(" ($label)")
+            append(" · content $kind")
+            if (content.isNotEmpty()) append(" \"$content\"")
+            if (op.isNotEmpty()) append(" · operator $op")
+            val trace = rc.optString("perfettoTrace", "")
+            if (trace.isNotEmpty()) append(" · perfetto trace $trace")
+        }
+    }
+
+    private fun gapDerivedLine(a: RunArtifacts): String {
+        val d = a.gapAnalysis.derived
+        if (d.isEmpty()) return "none attributed to a stress level"
+        return d.joinToString("; ") { g ->
+            val bits = ArrayList<String>()
+            bits.add("${Stressors.display(g.stressor)}: first gap ${g.firstGapLevel?.let { cleanNumber(it) + "%" } ?: "—"} (${g.firstGapPhase.ifEmpty { "—" }}, ${g.gaps} gap(s), ${g.totalMs} ms)")
+            if (g.confirmedLevel != null) bits.add("confirmed at ${cleanNumber(g.confirmedLevel)}% (${g.gapPositiveTrials} gap-positive trials)")
+            else bits.add("borderline only")
+            bits.joinToString(" · ")
+        }
+    }
 
     private fun configJson(ctx: Context, a: RunArtifacts): JSONObject {
         val c = JSONObject()
@@ -168,8 +268,7 @@ object ReportWriter {
                 .put("cpuWorkers", a.autoOptions.cpuWorkers).put("cpuCluster", a.autoOptions.cpuCluster)
                 .put("cpuLoad", a.autoOptions.cpuLoad).put("memoryFloorMb", a.autoOptions.memoryFloorMb)
                 .put("storageSizeMb", a.autoOptions.storageSizeMb))
-            val urls = SettingsStore.current.manual[Stressors.NETWORK]?.options?.get("urls") ?: ""
-            c.put("networkUrls", urls)
+            c.put("networkUrls", a.networkUrls)
         }
         c.put("safety", JSONObject().put("enabled", a.safety.enabled).put("maxBatteryTempC", round1(a.safety.maxBatteryTempC))
             .put("maxThermalZoneC", round1(a.safety.maxThermalZoneC))
@@ -232,14 +331,24 @@ object ReportWriter {
         if (a.conclusion != null) {
             val c = a.conclusion
             val label = when {
-                c.likelyStressors.isNotEmpty() || c.likelyCombos.isNotEmpty() -> "likely_cause"
-                a.thresholds.any { it.borderlineLevel != null || it.shamTaps > 0 } || c.baselineFalseTaps > 0 -> "inconclusive"
+                c.likelyStressors.isNotEmpty() || c.likelyCombos.isNotEmpty() || c.gapLikely.isNotEmpty() || c.gapCombos.isNotEmpty() -> "likely_cause"
+                c.objectiveGapCount > 0 || c.gapBorderline.isNotEmpty() || a.thresholds.any { it.borderlineLevel != null || it.shamTaps > 0 } || c.baselineFalseTaps > 0 -> "inconclusive"
                 else -> "not_reproduced"
             }
             conclusion.put("label", label).put("headline", c.headline).put("text", c.text)
                 .put("likelyStressors", JSONArray(c.likelyStressors)).put("likelyCombos", JSONArray(c.likelyCombos))
                 .put("baselineFalseTaps", c.baselineFalseTaps)
                 .put("baselineTaps", c.baselineFalseTaps)
+                .put("gapLikely", JSONArray(c.gapLikely)).put("gapCombos", JSONArray(c.gapCombos))
+                .put("gapBorderline", JSONArray(c.gapBorderline))
+                .put("objectiveGapCount", c.objectiveGapCount).put("gapAttributedGaps", c.gapAttributedGaps)
+                .put("gapShamGaps", c.gapShamGaps).put("gapBaselineGaps", c.gapBaselineGaps).put("gapOtherGaps", c.gapOtherGaps)
+            conclusion.put("basis", when {
+                c.gapLikely.isNotEmpty() && (c.likelyStressors.isNotEmpty() || c.likelyCombos.isNotEmpty()) -> "tap+gap"
+                c.gapLikely.isNotEmpty() || c.gapCombos.isNotEmpty() -> "gap"
+                c.likelyStressors.isNotEmpty() || c.likelyCombos.isNotEmpty() -> "tap"
+                else -> "none"
+            })
         } else {
             val activeEvents = a.events.filter { !it.undone }
             val peaks = JSONObject().also { j -> a.manualPeakIntensity.forEach { (k, v) -> if (v > 0.5f) j.put(k, round1(v)) } }
@@ -254,17 +363,105 @@ object ReportWriter {
                 .put("manualAttribution", JSONArray(a.manualAttribution))
         }
         o.put("conclusion", conclusion)
+
+        // Comparison summary block (protocol equalisation): gap metrics, taps and threshold per stressor.
+        val activeTaps = a.events.count { !it.undone }
+        val gapCount = a.gaps.size
+        val gapTotalMs = a.gaps.sumOf { it.durationMs }
+        val gapLongestMs = a.gaps.maxOfOrNull { it.durationMs } ?: 0L
+        val gapsPerMin = if (a.durationMs > 0L) round2((gapCount * 60000.0 / a.durationMs).toFloat()) else 0.0
+        val thSummary = JSONArray()
+        val ids = LinkedHashSet<String>()
+        ids.addAll(Stressors.ALL)
+        ids.addAll(a.thresholds.map { it.stressor })
+        ids.addAll(a.gapAnalysis.derived.map { it.stressor })
+        for (id in ids) {
+            val t = a.thresholds.firstOrNull { it.stressor == id }
+            val g = a.gapAnalysis.derived.firstOrNull { it.stressor == id }
+            if (t == null && g == null) continue
+            val basis = when {
+                t?.confirmedLevel != null && g?.confirmedLevel != null -> "tap+gap"
+                t?.confirmedLevel != null -> "tap"
+                g?.confirmedLevel != null -> "gap"
+                else -> "none"
+            }
+            val thresholdLevel: Any = t?.confirmedLevel?.let { round1(it) }
+                ?: g?.confirmedLevel?.let { round1(it) }
+                ?: if (t?.borderlineLevel != null || g?.firstGapLevel != null) "borderline" else JSONObject.NULL
+            thSummary.put(
+                JSONObject()
+                    .put("stressor", id)
+                    .put("thresholdLevel", thresholdLevel)
+                    .put("tapConfirmedLevel", t?.confirmedLevel?.let { round1(it) } ?: JSONObject.NULL)
+                    .put("tapBorderlineLevel", t?.borderlineLevel?.let { round1(it) } ?: JSONObject.NULL)
+                    .put("gapConfirmedLevel", g?.confirmedLevel?.let { round1(it) } ?: JSONObject.NULL)
+                    .put("gapFirstLevel", g?.firstGapLevel?.let { round1(it) } ?: JSONObject.NULL)
+                    .put("gapFirstPhase", g?.firstGapPhase?.takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
+                    .put("gapCount", g?.gaps ?: 0)
+                    .put("gapTotalMs", g?.totalMs ?: 0L)
+                    .put("basis", basis)
+                    .put(
+                        "outcome",
+                        (if (t?.confirmedLevel != null) t.outcome else g?.outcome ?: t?.outcome)
+                            ?.takeIf { it.isNotEmpty() } ?: JSONObject.NULL
+                    )
+            )
+        }
+        val summary = JSONObject()
+            .put("gapCount", gapCount)
+            .put("gapTotalMs", gapTotalMs)
+            .put("gapLongestMs", gapLongestMs)
+            .put("gapsPerMin", gapsPerMin)
+            .put("taps", activeTaps)
+            .put("tapTotal", a.events.size)
+            .put("captureState", a.captureState)
+            .put("thresholds", thSummary)
+            .put("pluginAvailable", a.pluginTelemetry.optBoolean("available", false))
+        val contentChanged = a.osCounters.optBoolean("contentChanged", false)
+        summary.put("contentChanged", contentChanged)
+        if (contentChanged) summary.put("contentWarning", a.osCounters.optString("contentWarning", "media title changed during run"))
+        val pluginLine = pluginSummaryLine(a.pluginTelemetry)
+        summary.put("pluginSummary", pluginLine)
+        // protocol fingerprint: identical profiles group together in cross-run comparisons
+        val effAuto = a.autoConfig
+        val profile = if (effAuto != null) {
+            "stressors=${effAuto.enabledStressors.sorted().joinToString("+")} baseline=${effAuto.baselineSec}s ramp=${cleanNumber(effAuto.rampSec)}s " +
+                "dwell=${effAuto.dwellSec}s hold=${effAuto.stairHoldSec}s soak=${effAuto.soakSec}s budget=${effAuto.budgetMin}min " +
+                "screen=${cleanNumber(effAuto.screeningLevel)}% levels=${effAuto.stairLevels.joinToString("/") { cleanNumber(it) }} " +
+                "confirm=${effAuto.confirmHits} sham=${if (effAuto.shamEnabled) "on" else "off"}"
+        } else if (a.mode == RunMode.MANUAL) {
+            val mods = a.manualConfig?.filter { it.value.enabled && it.value.intensity > 0f }?.map { "${it.key}=${cleanNumber(it.value.intensity)}%" }?.sorted()?.joinToString(",") ?: ""
+            "manual $mods"
+        } else "unknown"
+        val protocolId = profile.hashCode().toUInt().toString(16)
+        summary.put("protocolId", protocolId).put("protocolProfile", profile)
+        if (a.autoOptions != AutoOptions() && effAuto != null) {
+            summary.put("autoOptions", JSONObject().put("cpuWorkers", a.autoOptions.cpuWorkers).put("cpuCluster", a.autoOptions.cpuCluster)
+                .put("cpuLoad", a.autoOptions.cpuLoad).put("memoryFloorMb", a.autoOptions.memoryFloorMb).put("storageSizeMb", a.autoOptions.storageSizeMb))
+        }
+        o.put("summary", summary)
+        o.put("runContext", a.runContext)
+        o.put("osCounters", a.osCounters)
+        o.put("gapAnalysis", a.gapAnalysis.toJson())
+        o.put("pluginTelemetry", a.pluginTelemetry.length().let { if (it == 0) JSONObject().put("available", false) else a.pluginTelemetry })
         o.put("rawTelemetry", JSONObject().put("samples", a.samples.size).put("rateHz", 1)
-            .put("files", JSONArray(listOf("runs/${a.runId}/telemetry.jsonl", "runs/${a.runId}/telemetry.csv", "runs/${a.runId}/events.jsonl", "runs/${a.runId}/events.csv"))))
+            .put("files", JSONArray(listOf("runs/${a.runId}/telemetry.jsonl", "runs/${a.runId}/telemetry.csv", "runs/${a.runId}/events.jsonl", "runs/${a.runId}/events.csv", "runs/${a.runId}/probes.jsonl", "runs/${a.runId}/os_counters.jsonl"))))
         o.put("files", JSONObject()
             .put("runDir", "/sdcard/Android/data/${ctx.packageName}/files/runs/${a.runId}")
             .put("rootDir", "/sdcard/Android/data/${ctx.packageName}/files")
             .put("pdf", "runs/${a.runId}/report.pdf").put("json", "runs/${a.runId}/report.json").put("text", "runs/${a.runId}/report.txt")
-            .put("telemetryCsv", "runs/${a.runId}/telemetry.csv").put("eventsCsv", "runs/${a.runId}/events.csv").put("thresholdsCsv", "runs/${a.runId}/thresholds.csv"))
+            .put("telemetryCsv", "runs/${a.runId}/telemetry.csv").put("eventsCsv", "runs/${a.runId}/events.csv")
+            .put("thresholdsCsv", "runs/${a.runId}/thresholds.csv").put("gapsCsv", "runs/${a.runId}/gaps.csv")
+            .put("probesJsonl", "runs/${a.runId}/probes.jsonl")
+            .let { j ->
+                val trace = a.runContext.optString("perfettoTrace", "")
+                if (trace.isNotEmpty()) j.put("perfettoTrace", "runs/${a.runId}/perfetto.pftrace") else j
+            }
+            .put("osCountersJsonl", "runs/${a.runId}/os_counters.jsonl"))
         o.put("notes", JSONObject()
             .put("cpuAffinity", a.cpuAffinityNote)
             .put("uiOverhead", if (a.reduceEffects) "reduce visual effects enabled during this run" else "flat theme with no blur or gradient layers (standard card borders); enable 'reduce visual effects' in settings to dim card borders during measurements")
-            .put("objectiveDetection", if (a.captureState.startsWith("listening")) "AudioPlaybackCapture active during (parts of) the run; see capture state: ${a.captureState}" else "tap-only detection (capture state: ${a.captureState})")
+            .put("objectiveDetection", if (a.samples.any { it.captureState.startsWith("listening") } || a.captureState.startsWith("listening")) "AudioPlaybackCapture active during (parts of) the run; end state: ${a.captureState}" else "tap-only detection (end state: ${a.captureState})")
             .put("gpuModule", "GPU shader load is only active while heckler's run screen (GL surface) is visible; wakelock part is always active while the module is loaded")
             .put("cpuTelemetry", "on builds where /proc/stat is blocked for apps, cpuPct is -1 and the per-core values are scaling_cur_freq ratios (cpuSource=freq_estimate); appCpuPct from /proc/self/stat is always heckler's real process cpu usage"))
         return o
@@ -290,6 +487,42 @@ object ReportWriter {
         sb.append("conclusion\n")
         sb.append("${concl.optString("headline")}\n")
         sb.append("${concl.optString("text")}\n\n")
+
+        val summary = r.optJSONObject("summary")
+        if (summary != null) {
+            sb.append("summary\n")
+            sb.append("objective gaps ${summary.optInt("gapCount")} · total ${summary.optLong("gapTotalMs")} ms · longest ${summary.optLong("gapLongestMs")} ms · ${summary.optDouble("gapsPerMin", 0.0)}/min · taps ${summary.optInt("taps")} · capture: ${summary.optString("captureState")}\n")
+            val ths = summary.optJSONArray("thresholds") ?: JSONArray()
+            if (ths.length() > 0) {
+                val parts = ArrayList<String>()
+                for (i in 0 until ths.length()) {
+                    val s = ths.optJSONObject(i) ?: continue
+                    val rawTl = s.opt("thresholdLevel")
+                    val tl = if (rawTl == null || rawTl == JSONObject.NULL) "none" else if (rawTl is Number) cleanNumber(rawTl.toFloat()) + "%" else rawTl.toString()
+                    val bits = ArrayList<String>()
+                    bits.add("tap ${jsonLevel(s, "tapConfirmedLevel")}")
+                    if (!s.isNull("gapFirstLevel")) bits.add("gap first ${jsonLevel(s, "gapFirstLevel")}, confirmed ${jsonLevel(s, "gapConfirmedLevel")}")
+                    parts.add("${Stressors.display(s.optString("stressor"))} $tl [${s.optString("basis")}: ${bits.joinToString(", ")}]")
+                }
+                sb.append("threshold per stressor: ${parts.joinToString(" · ")}\n")
+            }
+            val gsum = r.optJSONObject("gapAnalysis")
+            val derived = gsum?.optJSONArray("derived") ?: JSONArray()
+            if (derived.length() > 0) {
+                val dp = ArrayList<String>()
+                for (i in 0 until derived.length()) {
+                    val g = derived.optJSONObject(i) ?: continue
+                    dp.add("${Stressors.display(g.optString("stressor"))}: first gap ${jsonLevel(g, "firstGapLevel")} (${g.optString("firstGapPhase")}) · ${if (g.isNull("confirmedLevel")) "borderline" else "confirmed " + jsonLevel(g, "confirmedLevel")} · ${g.optInt("gaps")} gap(s), ${g.optLong("totalMs")} ms")
+                }
+                sb.append("gap-derived: ${dp.joinToString(" · ")}\n")
+            }
+            sb.append("plugin telemetry: ${summary.optString("pluginSummary")}\n")
+            if (summary.has("protocolId")) {
+                sb.append("protocol id: ${summary.optString("protocolId")} (${summary.optString("protocolProfile")})\n")
+            }
+            sb.append("run context: ${runContextLine(r.optJSONObject("runContext"))}\n")
+            sb.append("os counters: ${osCountersLine(r.optJSONObject("osCounters"))}\n\n")
+        }
 
         sb.append("device\n")
         sb.append("${dev.optString("manufacturer")} ${dev.optString("model")} · Android ${dev.optString("androidRelease")} (SDK ${dev.optInt("sdkInt")}) · ${dev.optInt("coreCount")} cores · ${dev.optInt("memTotalMb")} MB RAM\n\n")
@@ -373,6 +606,22 @@ object ReportWriter {
         if (gaps.length() > 25) sb.append("- … ${gaps.length() - 25} more in report.json\n")
         sb.append("\n")
 
+        val ga = r.optJSONObject("gapAnalysis")
+        if (ga != null) {
+            sb.append("gap attribution (${ga.optInt("totalGaps")} total: ${ga.optInt("attributedGaps")} attributed to stress/combo, ${ga.optInt("shamGaps")} control, ${ga.optInt("baselineGaps")} baseline, ${ga.optInt("otherGaps")} other)\n")
+            val rows = ga.optJSONArray("rows") ?: JSONArray()
+            if (rows.length() == 0) sb.append("- none\n")
+            for (i in 0 until minOf(rows.length(), 60)) {
+                val row = rows.optJSONObject(i) ?: continue
+                sb.append("- ${row.optString("label")} [${row.optString("phaseKind")}] — ${row.optInt("gaps")} gap(s), total ${row.optLong("totalMs")} ms, longest ${row.optLong("longestMs")} ms, ${row.optInt("gapTrials")} trial(s)")
+                if (row.optBoolean("sham")) sb.append(" · control (not attributed)")
+                else if (!row.optBoolean("attributed")) sb.append(" · not attributed")
+                sb.append("\n")
+            }
+            if (rows.length() > 60) sb.append("- … ${rows.length() - 60} more in report.json\n")
+            sb.append("\n")
+        }
+
         val stops = r.optJSONArray("audioStops") ?: JSONArray()
         sb.append("audio stops (${stops.length()})\n")
         if (stops.length() == 0) sb.append("- none\n")
@@ -395,6 +644,13 @@ object ReportWriter {
         }
         if (marks.length() > 40) sb.append("- … ${marks.length() - 40} more in report.json\n")
         sb.append("\n")
+
+        sb.append("plugin telemetry\n")
+        sb.append("- ${pluginSummaryLine(r.optJSONObject("pluginTelemetry") ?: JSONObject())}\n\n")
+
+        sb.append("run context & OS counters\n")
+        sb.append("- run context: ${runContextLine(r.optJSONObject("runContext"))}\n")
+        sb.append("- OS counters: ${osCountersLine(r.optJSONObject("osCounters"))}\n\n")
 
         sb.append("safety watchdogs\n")
         val viol = safety.optJSONArray("violations") ?: JSONArray()
@@ -468,14 +724,32 @@ object ReportWriter {
         val sb = StringBuilder()
         sb.append("stressor,level,tested,trials,cutOuts,shamTaps,screenTaps,confirmedLevel,borderlineLevel,reversals,reproducible,outcome\n")
         for (t in a.thresholds) {
-            sb.append(csv(t.stressor)).append(",all,").append(if (t.tested) 1 else 0).append(",,").append(",,").append(",")
+            sb.append(csv(t.stressor)).append(",all,").append(if (t.tested) 1 else 0).append(',')
+            sb.append(t.trials.sum()).append(',').append(t.cutOuts.sum()).append(',')
             sb.append(t.shamTaps).append(',').append(t.screenTaps).append(',')
             sb.append(t.confirmedLevel?.let { cleanNumber(it) } ?: "").append(',').append(t.borderlineLevel?.let { cleanNumber(it) } ?: "").append(',')
             sb.append(t.reversals).append(',').append(if (t.reproducible) 1 else 0).append(',').append(csv(t.outcome)).append('\n')
             for (i in t.levels.indices) {
+                // stressor, level, tested=1, trials, cutOuts, shamTaps, screenTaps, confirmedLevel,
+                // borderlineLevel, reversals, reproducible, outcome
                 sb.append(csv(t.stressor)).append(',').append(cleanNumber(t.levels[i])).append(",1,")
-                sb.append(t.trials[i]).append(',').append(t.cutOuts[i]).append(",,,,").append(",,,\n")
+                sb.append(t.trials[i]).append(',').append(t.cutOuts[i])
+                sb.append(",,,,,,,\n")
             }
+        }
+        return sb.toString()
+    }
+
+    fun buildGapsCsv(a: RunArtifacts): String {
+        val sb = StringBuilder()
+        sb.append("phaseKind,stressor,level,label,gaps,totalMs,longestMs,minDbfs,gapTrials,sham,attributed,firstTMs\n")
+        for (r in a.gapAnalysis.rows) {
+            sb.append(csv(r.phaseKind)).append(',').append(csv(r.stressor ?: "")).append(',')
+            sb.append(r.level?.let { cleanNumber(it) } ?: "").append(',').append(csv(r.label)).append(',')
+            sb.append(r.gaps).append(',').append(r.totalMs).append(',').append(r.longestMs).append(',')
+            sb.append(round1(r.minDbfs)).append(',').append(r.gapTrials).append(',')
+            sb.append(if (r.sham) 1 else 0).append(',').append(if (r.attributed) 1 else 0).append(',')
+            sb.append(r.firstTMs).append('\n')
         }
         return sb.toString()
     }
@@ -505,6 +779,28 @@ object ReportWriter {
         w.heading("conclusion")
         w.bodyBold(concl.optString("headline"))
         w.body(concl.optString("text"))
+        w.gap(6f)
+        w.heading("summary")
+        val summary = report.optJSONObject("summary") ?: JSONObject()
+        w.bullet("objective gaps ${summary.optInt("gapCount")} · total ${summary.optLong("gapTotalMs")} ms · longest ${summary.optLong("gapLongestMs")} ms · ${summary.optDouble("gapsPerMin", 0.0)}/min · taps ${summary.optInt("taps")} · capture: ${summary.optString("captureState")}")
+        val sths = summary.optJSONArray("thresholds") ?: JSONArray()
+        if (sths.length() > 0) {
+            val parts = ArrayList<String>()
+            for (i in 0 until sths.length()) {
+                val s = sths.optJSONObject(i) ?: continue
+                val rawTl = s.opt("thresholdLevel")
+                val tl = if (rawTl == null || rawTl == JSONObject.NULL) "none" else if (rawTl is Number) cleanNumber(rawTl.toFloat()) + "%" else rawTl.toString()
+                val bits = ArrayList<String>()
+                bits.add("tap ${jsonLevel(s, "tapConfirmedLevel")}")
+                if (!s.isNull("gapFirstLevel")) bits.add("gap first ${jsonLevel(s, "gapFirstLevel")}, confirmed ${jsonLevel(s, "gapConfirmedLevel")}")
+                parts.add("${Stressors.display(s.optString("stressor"))} $tl [${s.optString("basis")}: ${bits.joinToString(", ")}]")
+            }
+            w.bullet("threshold per stressor: ${parts.joinToString(" · ")}")
+        }
+        w.bullet("plugin telemetry: ${summary.optString("pluginSummary")}")
+        if (summary.has("protocolId")) w.bullet("protocol id: ${summary.optString("protocolId")} (${summary.optString("protocolProfile")})")
+        w.bullet("run context: ${runContextLine(report.optJSONObject("runContext"))}")
+        w.bullet("OS counters: ${osCountersLine(report.optJSONObject("osCounters"))}")
         w.gap(8f)
         w.heading("listening setup & environment")
         w.bullet("button mode ${env.optString("buttonMode")} · hardware trigger ${if (env.optBoolean("hardwareTrigger")) "on" else "off"} · audio capture: ${env.optString("audioCaptureState")}")
@@ -546,6 +842,28 @@ object ReportWriter {
                 }
             )
             w.bodySmall("levels show cutouts/trials per level; * = control step not reached before the staircase finished")
+        }
+
+        val ga = a.gapAnalysis
+        if (ga.totalGaps > 0) {
+            w.gap(8f)
+            w.heading("objective gap attribution (${ga.totalGaps})")
+            w.bodySmall("attributed to stress/combo ${ga.attributedGaps} · control ${ga.shamGaps} · baseline ${ga.baselineGaps} · other ${ga.otherGaps} · gap-derived: ${gapDerivedLine(a)}")
+            val confirmedLevels = ga.derived.filter { it.confirmedLevel != null }.associate { it.stressor to it.confirmedLevel }
+            w.table(
+                listOf("phase", "trigger", "gaps", "total ms", "longest ms", "trials", "status"),
+                floatArrayOf(0.10f, 0.32f, 0.07f, 0.10f, 0.10f, 0.08f, 0.23f),
+                ga.rows.map { r ->
+                    val status = when {
+                        r.sham || r.phaseKind == "sham" -> "control (not attributed)"
+                        !r.attributed -> "not attributed"
+                        r.phaseKind == "combo" -> "combo evidence"
+                        confirmedLevels[r.stressor] != null && confirmedLevels[r.stressor] == r.level -> "confirmed (gap)"
+                        else -> "observed / borderline"
+                    }
+                    listOf(r.phaseKind, r.label, r.gaps.toString(), r.totalMs.toString(), r.longestMs.toString(), r.gapTrials.toString(), status)
+                }
+            )
         }
 
         w.gap(8f)
@@ -596,6 +914,13 @@ object ReportWriter {
             w.bullet("${formatElapsed((m.tMs / 1000).toInt())} [${m.type}] ${m.detail}")
         }
         if (a.markers.size > 40) w.bodySmall("… ${a.markers.size - 40} more in report.json")
+        w.gap(8f)
+        w.heading("plugin telemetry")
+        w.bullet(pluginSummaryLine(a.pluginTelemetry))
+        w.gap(8f)
+        w.heading("run context & OS counters")
+        w.bullet("run context: ${runContextLine(report.optJSONObject("runContext"))}")
+        w.bullet("OS counters: ${osCountersLine(report.optJSONObject("osCounters"))}")
         w.gap(8f)
         w.heading("safety")
         val viol = safety.optJSONArray("violations") ?: JSONArray()

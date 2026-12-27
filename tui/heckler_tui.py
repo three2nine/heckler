@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.7.3"
+TUI_VERSION = "2.9.5"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -719,28 +719,35 @@ class SshAdbBackend:
         self.label = f"ssh {self.host}"
         self.lock = threading.Lock()
 
-    def _run_adb(self, args: list[str], timeout: float = 8.0) -> str:
-        adb_parts = ["adb"] + (["-s", self.serial] if self.serial else []) + args
-        adb_cmd = " ".join(shlex.quote(a) for a in adb_parts)
-        remote = f"source ~/dev/toolchain/env.sh >/dev/null 2>&1; {adb_cmd}"
+    def _run_ssh(self, remote_command: str, timeout: float = 8.0) -> str:
         ssh_cmd = [
             "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
             "-o", "ControlMaster=auto",
             "-o", "ControlPath=/tmp/heckler-tui-ssh-%C",
             "-o", "ControlPersist=300",
-            self.host, remote,
+            self.host, remote_command,
         ]
         with self.lock:
             try:
                 p = subprocess.run(ssh_cmd, capture_output=True, text=True, timeout=timeout)
             except subprocess.TimeoutExpired:
-                raise AgentError(f"ssh/adb timeout after {timeout:.0f}s")
+                raise AgentError(f"ssh timeout after {timeout:.0f}s")
             except FileNotFoundError:
                 raise AgentError("ssh not found on this host")
         if p.returncode != 0:
             lines = (p.stderr or p.stdout or "").strip().splitlines()
             raise AgentError(lines[-1] if lines else f"ssh exit {p.returncode}")
         return p.stdout
+
+    def _run_adb(self, args: list[str], timeout: float = 8.0) -> str:
+        adb_parts = ["adb"] + (["-s", self.serial] if self.serial else []) + args
+        adb_cmd = " ".join(shlex.quote(a) for a in adb_parts)
+        remote = f"source ~/dev/toolchain/env.sh >/dev/null 2>&1; {adb_cmd}"
+        return self._run_ssh(remote, timeout=timeout)
+
+    def host_shell(self, command: str, timeout: float = 8.0) -> str:
+        """Run a read-only diagnostics command on the host (the iMac where adb runs)."""
+        return self._run_ssh(command, timeout=timeout)
 
     def shell(self, cmd_args: list[str], timeout: float = 8.0) -> str:
         """Run a device shell command with per-argument quoting preserved through adb shell."""
@@ -769,15 +776,45 @@ class SshAdbBackend:
             args += extra_args
         return self.shell(args, timeout=8.0).strip()
 
-    def plugin_control(self, cmd: str, plugin_package: str = "dev.stefan.nocturne") -> str:
-        """Ask a heckler-plugin inside an app to prepare for a test (play / background off)."""
+    def plugin_control(self, cmd: str, plugin_package: str = "dev.stefan.nocturne",
+                       extras: dict[str, str] | None = None) -> str:
+        """Ask a heckler-plugin inside an app to prepare for a test (play / background off / tone)."""
         args = ["am", "broadcast", "-a", "dev.stefan.heckler.PLUGIN_CONTROL",
                 "-p", plugin_package, "--es", "cmd", cmd]
+        for k, v in (extras or {}).items():
+            args += ["--es", str(k), str(v)]
         out = self.shell(args, timeout=6.0)
         m = re.search(r'data="(.*)"', out, re.DOTALL)
         if m:
             return m.group(1)
         return out.strip().replace("\n", " ")[:140] or "ok"
+
+    def push_bytes(self, data: bytes, remote_path: str, timeout: float = 30.0) -> str:
+        """Upload a locally generated file to the adb host and push it to the phone."""
+        tmp = "/tmp/heckler-tui-push.bin"
+        ssh_cmd = [
+            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+            "-o", "ControlMaster=auto",
+            "-o", "ControlPath=/tmp/heckler-tui-ssh-%C",
+            "-o", "ControlPersist=300",
+            self.host, "cat > " + shlex.quote(tmp),
+        ]
+        with self.lock:
+            try:
+                p = subprocess.run(ssh_cmd, input=data, capture_output=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                raise AgentError(f"ssh upload timeout after {timeout:.0f}s")
+            except FileNotFoundError:
+                raise AgentError("ssh not found on this host")
+        if p.returncode != 0:
+            err = (p.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+            raise AgentError(err[-1] if err else f"ssh upload exit {p.returncode}")
+        return self._run_adb(["push", tmp, remote_path], timeout=timeout)
+
+    def os_sample(self, sample: dict) -> str:
+        """Push one OS-layer counter sample (adb dumpsys) into the active heckler run."""
+        payload = json.dumps(sample, separators=(",", ":"))
+        return self.broadcast("os_sample", {"payload": payload}, timeout=5.0)
 
     def capture_on(self, package: str = "dev.stefan.heckler") -> str:
         """Enable objective gap capture via ADB: appops allow + agent MediaProjection capture_on.
@@ -971,6 +1008,19 @@ class LocalAdbBackend(SshAdbBackend):
         self.label = "local adb"
         self.adb_path = find_local_adb(adb_path) or (adb_path or "adb")
 
+    def host_shell(self, command: str, timeout: float = 8.0) -> str:
+        """Run a read-only diagnostics command on the local host (iMac when TUI runs there)."""
+        try:
+            p = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise AgentError(f"host command timeout after {timeout:.0f}s")
+        except FileNotFoundError:
+            raise AgentError("shell not found on this host")
+        if p.returncode != 0 and not (p.stdout or "").strip():
+            lines = (p.stderr or p.stdout or "").strip().splitlines()
+            raise AgentError(lines[-1] if lines else f"host command exit {p.returncode}")
+        return p.stdout
+
     def _run_adb(self, args: list[str], timeout: float = 8.0) -> str:
         cmd = [self.adb_path] + (["-s", self.serial] if self.serial else []) + args
         with self.lock:
@@ -1117,10 +1167,36 @@ def build_auto_args(auto: dict) -> list[str]:
     return args
 
 
+def local_adb_has_device(adb_path: str = "", serial: str = "") -> bool:
+    """True when a local adb binary exists AND actually sees an attached device in 'device' state."""
+    adb = find_local_adb(adb_path or "")
+    if not adb:
+        return False
+    try:
+        p = subprocess.run([adb] + (["-s", serial] if serial else []) + ["devices"],
+                           capture_output=True, text=True, timeout=3.0)
+        for line in (p.stdout or "").splitlines()[1:]:
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "device":
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def make_backend(transport: str, host: str, serial: str, adb_path: str) -> SshAdbBackend:
     t = (transport or "auto").lower()
     if t == "auto":
-        t = "local" if find_local_adb(adb_path or "") else "ssh"
+        # Prefer local adb only when it really sees a device; otherwise use the configured SSH
+        # host (e.g. heckler-tui on the pi5 while the phone is attached to the iMac).
+        if local_adb_has_device(adb_path or "", serial or ""):
+            t = "local"
+        elif host:
+            t = "ssh"
+        elif find_local_adb(adb_path or ""):
+            t = "local"
+        else:
+            t = "ssh"
     if t == "local":
         return LocalAdbBackend(serial=serial or None, adb_path=adb_path or "")
     return SshAdbBackend(host=host, serial=serial or None)
@@ -1157,6 +1233,7 @@ class AppChurnWorker:
         self.current = ""
         self.launches = 0
         self.cycles = 0
+        self._start_idx = 0
         self.preset = str(cfg.get("preset") or "custom")
 
     def _ms(self, key: str, default: int) -> int:
@@ -1280,7 +1357,18 @@ class AppChurnWorker:
             while not self.stop_event.is_set():
                 if not self._wait_resumed():
                     break
-                for t in self.targets:
+                n = len(self.targets)
+                if n <= 0:
+                    break
+                # Rotate the start index on every resumed cycle/phase so short stress phases do
+                # not always exercise only the first few configured apps. Record the order used.
+                start = self._start_idx % n
+                order = list(self.targets[start:]) + list(self.targets[:start])
+                self._start_idx = (start + 1) % n
+                self._marker("churn_order", ", ".join(self._label(t) for t in order))
+                self.on_event("INFO", "app_churn",
+                              "order: " + ", ".join(self._label(t) for t in order[:6]) + (" …" if n > 6 else ""))
+                for t in order:
                     if self.stop_event.is_set() or self.pause_event.is_set():
                         break
                     self.current = self._label(t)
@@ -1419,11 +1507,818 @@ class AudioAppPoller:
             self.stop_event.wait(self.interval)
 
 
+TONE_FREQ_HZ = 440.0
+TONE_SECONDS = 180.0
+TONE_RATE = 22050
+TONE_REMOTE = "/sdcard/Music/heckler-440hz-tone.wav"
+PERFETTO_CFG_REMOTE = "/data/local/tmp/heckler-perfetto.cfg"
+PERFETTO_TRACE_DIR = "/data/misc/perfetto-traces"
+PERFETTO_CONFIG = (
+    "buffers { size_kb: 8192 }\n"
+    "duration_ms: 240000\n"
+    "data_sources { config { name: \"linux.ftrace\" ftrace_config { "
+    "ftrace_events: \"sched/sched_switch\" ftrace_events: \"sched/sched_waking\" "
+    "atrace_categories: \"audio\" atrace_categories: \"sched\" "
+    "atrace_categories: \"binder_driver\" } } }\n"
+)
+
+
+def build_tone_wav(freq: float = TONE_FREQ_HZ, seconds: float = TONE_SECONDS,
+                   rate: int = TONE_RATE) -> bytes:
+    """Constant-amplitude sine test tone as 16-bit mono PCM WAV (loop-seamless phase).
+
+    Content control for threshold runs: constant 440 Hz avoids quiet-passage gap false
+    positives. seconds is rounded to whole cycles so the loop point has no phase jump.
+    """
+    import io
+    import math
+    import struct
+    import wave
+    cycles = max(1, int(round(freq * seconds)))
+    n = int(round(cycles * rate / freq))
+    amp = int(32767 * 0.5)
+    omega = 2.0 * math.pi * freq / rate
+    pcm = b"".join(struct.pack("<h", int(round(amp * math.sin(omega * i)))) for i in range(n))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+
+OS_SAMPLE_CMD = (
+    "echo @@AF; dumpsys media.audio_flinger | grep -E 'Normal mixer raw underrun counters|Tracks of which' | head -n 20; "
+    "echo @@BT; dumpsys bluetooth_manager | grep -E 'ConnectionState:|State: ON|State: OFF|A2dpOffloadEnabled' | head -n 6; "
+    "echo @@MS; dumpsys media_session | grep -E 'package=|state=PlaybackState|description=' | head -n 60; "
+    "echo @@AU; dumpsys audio | grep -E 'pack: |state:started|mBluetoothName=' | head -n 40"
+)
+
+
+def parse_os_sample(text: str) -> dict:
+    """Parse the minimal dumpsys sample used for OS-layer counters (L3 attribution)."""
+    out: dict = {}
+    parts = str(text or "").split("@@")
+    sections: dict[str, str] = {}
+    for chunk in parts:
+        head, sep, body = chunk.partition("\n")
+        tag = head.strip()
+        if sep and tag in ("AF", "BT", "MS", "AU"):
+            sections[tag] = sections.get(tag, "") + body
+    af = sections.get("AF", "")
+    pairs = re.findall(r"Normal mixer raw underrun counters:\s*partial=(\d+)\s+empty=(\d+)", af)
+    if pairs:
+        out["afPartial"] = sum(int(p) for p, _ in pairs)
+        out["afEmpty"] = sum(int(e) for _, e in pairs)
+    act = re.findall(r"\d+ Tracks of which (\d+) are active", af)
+    if act:
+        out["afTracks"] = sum(int(x) for x in act)
+    bt = sections.get("BT", "")
+    m = re.search(r"ConnectionState:\s*(?:STATE_)?([A-Z_]+)", bt)
+    if m:
+        out["bt"] = m.group(1)[:24]
+    m = re.search(r"State:\s*(ON|OFF)", bt)
+    if m:
+        out["btOn"] = m.group(1)
+    ms = sections.get("MS", "")
+    playing = None
+    fallback = None
+    for block in ms.split("package=")[1:]:
+        pkg = block.split()[0] if block.split() else ""
+        if not pkg or pkg in ("com.android.server.telecom", "com.android.bluetooth"):
+            continue
+        st = re.search(r"state=PlaybackState \{state=([A-Z_]+)", block)
+        state = st.group(1) if st else ""
+        if state == "PLAYING":
+            playing = (pkg, state)
+            break
+        if fallback is None and state:
+            fallback = (pkg, state)
+    pick = playing or None
+    if pick:
+        out["mediaApp"] = pick[0][:60]
+        out["mediaState"] = pick[1]
+        for block in ms.split("package=")[1:]:
+            if not block.startswith(pick[0]):
+                continue
+            mt = re.search(r"description=(.*)$", block, re.M)
+            if mt:
+                title = mt.group(1).split(", ")[0].strip()
+                if title and title.lower() != "null":
+                    out["mediaTitle"] = title[:80]
+            break
+    if "AU" in sections:
+        au = sections["AU"]
+        out["playersStarted"] = len(re.findall(r"state:started", au))
+        m = re.search(r"pack:\s*([^\s]+)", au)
+        if m:
+            out["focusApp"] = m.group(1)[:60]
+        m = re.search(r"gain:\s*(\w+)", au)
+        if m:
+            out["focusGain"] = m.group(1)[:16]
+        m = re.search(r"mBluetoothName=(.+)", au)
+        if m and m.group(1).strip() not in ("", "null"):
+            out["btName"] = m.group(1).strip()[:60]
+    if not out:
+        return {}
+    return out
+
+
+class OsCounterPoller:
+    """During a live run, polls OS-layer audio counters (~2.5 s) and pushes them to the agent."""
+
+    def __init__(self, backend, is_running_fn, interval: float = 2.5) -> None:
+        self.backend = backend
+        self.is_running = is_running_fn
+        self.interval = interval
+        self.stop_event = threading.Event()
+        self.last = {}
+        self.sent = 0
+        self.thread = threading.Thread(target=self._loop, name="heckler-tui-os", daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+
+    def _loop(self) -> None:
+        while not self.stop_event.is_set():
+            self.stop_event.wait(self.interval)
+            if self.stop_event.is_set():
+                break
+            try:
+                if not self.is_running():
+                    continue
+                text = self.backend.shell(["sh", "-c", OS_SAMPLE_CMD], timeout=6.0)
+                sample = parse_os_sample(text)
+                if not sample:
+                    continue
+                self.last = sample
+                self.backend.os_sample(sample)
+                self.sent += 1
+            except Exception:
+                pass
+
+
+HOST_DATA_SCRIPT = r'''
+echo @@SYSTEM
+hostname
+uname -srm
+sw_vers 2>/dev/null || true
+uptime
+echo @@CPU
+sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null || true
+sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || true
+ps -Ao pid,pcpu,pmem,rss,comm -r 2>/dev/null | head -n 16 || true
+echo @@MEMORY
+sysctl -n hw.memsize 2>/dev/null || grep -E 'MemTotal|MemAvailable' /proc/meminfo 2>/dev/null || true
+vm_stat 2>/dev/null | head -n 10 || free -m 2>/dev/null | head -n 4 || true
+ps -Ao pid,pcpu,pmem,rss,comm 2>/dev/null | sort -k4 -nr | head -n 12 || true
+echo @@THERMAL
+pmset -g therm 2>/dev/null | head -n 12 || true
+echo @@STORAGE
+df -h / 2>/dev/null | head -n 4 || true
+echo @@NETWORK
+netstat -an 2>/dev/null | grep -c ESTABLISHED 2>/dev/null || true
+'''
+
+PHONE_DATA_SCRIPT = r'''
+echo @@IDENTITY
+getprop ro.product.manufacturer
+getprop ro.product.model
+getprop ro.product.device
+getprop ro.serialno
+getprop ro.build.version.release
+getprop ro.build.version.sdk
+getprop ro.build.display.id
+getprop ro.product.cpu.abi
+getprop ro.board.platform
+uname -a
+uptime
+cat /proc/loadavg
+echo @@MEMORY
+grep -E 'MemTotal|MemFree|MemAvailable|Buffers:|^Cached|SwapTotal|SwapFree|SReclaimable|SUnreclaim' /proc/meminfo
+ps -A -o PID,USER,RSS,NAME 2>/dev/null | sort -k3 -nr | head -n 16
+echo @@CPU
+cat /sys/devices/system/cpu/online 2>/dev/null
+for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq; do echo "$f $(cat $f 2>/dev/null)"; done 2>/dev/null | head -n 12
+cat /proc/stat | head -n 9
+top -b -n 1 -m 12 2>&1 | head -n 20
+echo @@STORAGE
+df -h /data /storage/emulated/0 2>/dev/null | head -n 8
+echo @@POWER
+dumpsys battery | head -n 20
+dumpsys thermalservice | grep -E 'Thermal Status|Temperature|mStatus|mCurrent|mLevel' | head -n 25
+dumpsys power | grep -E 'mWakefulness=|mIsPowered|mHolding|Display Power|mScreenBrightness' | head -n 16
+echo @@AUDIO
+dumpsys audio | grep -E '^size:|^device:|MultiFocusStack|Devices:|STREAM_MUSIC|Current: 1' | head -n 25
+dumpsys audio | grep -E 'requestAudioFocus|abandonAudioFocus' | tail -n 5
+dumpsys media_session | grep -E 'package=|active=|state=PlaybackState|metadata:' | head -n 32
+echo @@AUDIOFLINGER
+dumpsys media.audio_flinger | grep -E 'Output thread|Standby:|HAL frame|Normal mixer raw underrun|Tracks of which|No FastMixer|FastMixer' | head -n 25
+echo @@BLUETOOTH
+dumpsys bluetooth_manager | grep -E 'ConnectionState:|State:|A2dpOffloadEnabled|mConnectionState:' | head -n 14
+echo @@NETWORK
+ip -brief addr 2>/dev/null | head -n 10
+echo @@WINDOW
+dumpsys window | grep -E 'mCurrentFocus|mFocusedApp|mAwake|mScreenOnEarly|mDreamingLockscreen' | head -n 10
+wm size
+wm density
+dumpsys activity activities | grep -E 'topResumedActivity|ResumedActivity' | head -n 4
+echo @@CRASHLOG
+logcat -d -v brief -b crash -t 12 2>/dev/null | tail -n 12
+'''
+
+
+def _marked_sections(raw: str, expected: list[str]) -> list[dict]:
+    """Split output containing '@@NAME' marker lines into named sections."""
+    by_name: dict[str, list[str]] = {name: [] for name in expected}
+    order: list[str] = []
+    current: str | None = None
+    for line in (raw or "").replace("\r", "").splitlines():
+        t = line.strip()
+        if t.startswith("@@"):
+            name = t[2:].strip()
+            current = name
+            if name not in by_name:
+                by_name[name] = []
+            if name not in order:
+                order.append(name)
+            continue
+        if current is not None:
+            by_name[current].append(line.rstrip())
+    if not order:
+        # command produced no markers at all (error text, timeout fragment, ...)
+        lines = [ln.rstrip() for ln in (raw or "").splitlines() if ln.strip()]
+        return [{"name": expected[0] if expected else "OUTPUT", "lines": lines[:80]}]
+    out: list[dict] = []
+    for name in expected:
+        if name not in order and not by_name.get(name):
+            continue
+        lines = by_name.get(name, [])
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        while lines and not lines[-1].strip():
+            lines.pop()
+        out.append({"name": name, "lines": lines})
+    for name in order:
+        if name not in expected:
+            lines = by_name.get(name, [])
+            while lines and not lines[0].strip():
+                lines.pop(0)
+            while lines and not lines[-1].strip():
+                lines.pop()
+            out.append({"name": name, "lines": lines})
+    return out
+
+
+def _parse_ps_rows(lines: list[str], limit: int = 7) -> list[dict]:
+    rows = []
+    for ln in lines:
+        parts = ln.strip().split(None, 4)
+        if len(parts) == 5 and parts[0].isdigit():
+            try:
+                cpu = float(parts[1]); mem = float(parts[2]); rss_mb = int(parts[3]) / 1024.0
+            except Exception:
+                continue
+            cmd = parts[4].split()[0] if parts[4].split() else parts[4]
+            cmd = os.path.basename(cmd)
+            rows.append({"pid": int(parts[0]), "cpu": cpu, "mem": mem, "rss_mb": rss_mb, "cmd": cmd[:26]})
+            if len(rows) >= limit:
+                break
+    return rows
+
+
+def _parse_df(lines: list[str]) -> dict:
+    for ln in lines:
+        t = ln.strip()
+        parts = t.split()
+        if len(parts) >= 5 and "/" in t and "%" in t and not t.startswith("Filesystem"):
+            cap = parts[4].rstrip("%")
+            try:
+                pct = int(float(cap))
+            except Exception:
+                pct = 0
+            return {"size": parts[1], "used": parts[2], "avail": parts[3], "pct": pct,
+                    "mounted": parts[-1] if len(parts) > 5 else ""}
+    return {}
+
+
+def parse_host_info(host: dict) -> dict:
+    secs = {s.get("name"): s.get("lines") or [] for s in (host.get("sections") or [])}
+    info: dict = {"hostname": "?", "os": "?", "kernel": "", "uptime": "", "load": [], "cores": 0,
+                  "mem_total_mb": 0.0, "mem_used_mb": 0.0, "mem_used_pct": 0.0,
+                  "disk": {}, "procs_cpu": [], "procs_mem": [], "thermal": "", "estab": 0}
+    sys_lines = secs.get("SYSTEM", [])
+    if sys_lines:
+        info["hostname"] = sys_lines[0].strip()
+        os_name = os_ver = ""
+        for ln in sys_lines:
+            t = ln.strip()
+            if t.startswith(("Darwin", "Linux")):
+                info["kernel"] = t
+            elif t.startswith("ProductName:"):
+                os_name = t.split(":", 1)[1].strip()
+            elif t.startswith("ProductVersion:"):
+                os_ver = t.split(":", 1)[1].strip()
+            elif "load average" in t or "load averages" in t:
+                info["uptime"] = t
+        if os_name or os_ver:
+            info["os"] = f"{os_name} {os_ver}".strip()
+    cpu_lines = secs.get("CPU", [])
+    for ln in cpu_lines:
+        t = ln.strip()
+        if not t or t.startswith("PID"):
+            continue
+        if not info["load"]:
+            m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s+([0-9]+(?:\.[0-9]+)?)\s+([0-9]+(?:\.[0-9]+)?)", t)
+            if m and ("{" in t or len(t.split()) <= 5):
+                info["load"] = [float(m.group(1)), float(m.group(2)), float(m.group(3))]
+                continue
+        if t.isdigit() and info["cores"] == 0:
+            info["cores"] = int(t)
+            continue
+        parts = t.split(None, 4)
+        if len(parts) == 5 and parts[0].isdigit():
+            try:
+                cmd = os.path.basename(parts[4].split()[0])
+                info["procs_cpu"].append({"pid": int(parts[0]), "cpu": float(parts[1]), "mem": float(parts[2]),
+                                          "rss_mb": int(parts[3]) / 1024.0, "cmd": cmd[:26]})
+            except Exception:
+                pass
+            if len(info["procs_cpu"]) >= 7:
+                break
+    mem_lines = secs.get("MEMORY", [])
+    pages: dict[str, int] = {}
+    page_size = 4096
+    for ln in mem_lines:
+        t = ln.strip()
+        if not t:
+            continue
+        if t.isdigit() and info["mem_total_mb"] == 0:
+            info["mem_total_mb"] = int(t) / (1024.0 * 1024.0)
+            continue
+        if "page size of" in t:
+            m = re.search(r"page size of (\d+)", t)
+            if m:
+                page_size = int(m.group(1))
+            continue
+        if t.startswith("Pages ") or t.startswith('"Pages') or t.startswith("File-backed") or t.startswith("Anonymous"):
+            m = re.match(r"[^:]+:\s+(\d+)", t)
+            if m:
+                pages[t.split(":", 1)[0].strip()] = int(m.group(1))
+            continue
+        parts = t.split(None, 4)
+        if len(parts) == 5 and parts[0].isdigit():
+            try:
+                cmd = os.path.basename(parts[4].split()[0])
+                info["procs_mem"].append({"pid": int(parts[0]), "cpu": float(parts[1]), "mem": float(parts[2]),
+                                          "rss_mb": int(parts[3]) / 1024.0, "cmd": cmd[:26]})
+            except Exception:
+                pass
+    if info["mem_total_mb"] <= 0 and pages:
+        # Linux fallback not expected on the iMac, leave what we have
+        pass
+    if pages and info["mem_total_mb"] > 0:
+        active = pages.get("Pages active", 0)
+        wired = pages.get("Pages wired down", 0)
+        comp = pages.get("Pages occupied by compressor", 0)
+        used_pages = active + wired + comp
+        total_pages = info["mem_total_mb"] * 1024.0 * 1024.0 / page_size
+        used_mb = used_pages * page_size / (1024.0 * 1024.0)
+        info["mem_used_mb"] = used_mb
+        info["mem_used_pct"] = max(0.0, min(100.0, used_pages / total_pages * 100.0 if total_pages > 0 else 0.0))
+        info["mem_pressure"] = (pages.get("Pages free", 0) + pages.get("Pages speculative", 0)) * page_size / (1024.0 * 1024.0)
+    info["disk"] = _parse_df(secs.get("STORAGE", []))
+    therm = [ln.strip() for ln in secs.get("THERMAL", []) if ln.strip()]
+    info["thermal"] = therm[0] if therm else ""
+    net = [ln.strip() for ln in secs.get("NETWORK", []) if ln.strip()]
+    if net:
+        try:
+            info["estab"] = int(net[0].split()[0])
+        except Exception:
+            info["estab"] = 0
+    return info
+
+
+def parse_adb_info(adb: dict) -> dict:
+    secs = {s.get("name"): s.get("lines") or [] for s in (adb.get("sections") or [])}
+    info: dict = {"devices": [], "state": "", "version": "", "features": 0, "error": adb.get("error", "")}
+    for ln in secs.get("DEVICES", []):
+        t = ln.strip()
+        if not t or t.startswith("List of devices") or t.startswith("*"):
+            continue
+        parts = t.split()
+        if len(parts) >= 2:
+            d = {"serial": parts[0], "state": parts[1], "model": "", "device": "", "transport": "", "extra": ""}
+            for tok in parts[2:]:
+                if tok.startswith("model:"):
+                    d["model"] = tok.split(":", 1)[1]
+                elif tok.startswith("device:"):
+                    d["device"] = tok.split(":", 1)[1]
+                elif tok.startswith("transport_id:"):
+                    d["transport"] = tok.split(":", 1)[1]
+            info["devices"].append(d)
+    st = secs.get("STATE", [])
+    info["state"] = st[0].strip() if st else ""
+    ver = secs.get("VERSION", [])
+    info["version"] = ver[0].strip() if ver else ""
+    info["features"] = len([ln for ln in secs.get("FEATURES", []) if ln.strip()])
+    return info
+
+
+def parse_phone_info(phone: dict, prev_ticks: dict | None = None) -> tuple[dict, dict]:
+    secs = {s.get("name"): s.get("lines") or [] for s in (phone.get("sections") or [])}
+    info: dict = {"manufacturer": "", "model": "?", "device": "", "serial": "", "release": "?",
+                  "sdk": "?", "abi": "", "board": "", "uname": "", "uptime": "", "load": [],
+                  "cpu_pct": 0.0, "core_pct": [], "freq_min_mhz": 0.0, "freq_max_mhz": 0.0,
+                  "cores_online": "", "mem_total_mb": 0.0, "mem_available_mb": 0.0, "mem_used_pct": 0.0,
+                  "swap_total_mb": 0.0, "swap_used_mb": 0.0, "procs_cpu": [], "procs_mem": [],
+                  "storage": {}, "batt_pct": -1, "batt_temp_c": None, "batt_status": "",
+                  "usb_powered": False, "ac_powered": False, "thermal_status": -1,
+                  "wakefulness": "", "devices": "", "focus": "", "media_app": "", "media_state": "",
+                  "media_title": "", "af_underrun_partial": None, "af_underrun_empty": None,
+                  "af_tracks_active": None, "af_tracks_total": None, "af_outputs": [],
+                  "bt_adapter": "", "bt_a2dp": "", "interfaces": [], "focus_window": "",
+                  "top_activity": "", "screen_on": None, "dreaming": None, "crash_lines": 0,
+                  "packages": []}
+    ident = secs.get("IDENTITY", [])
+    if len(ident) >= 12:
+        (info["manufacturer"], info["model"], info["device"], info["serial"], info["release"],
+         info["sdk"], _, info["abi"], info["board"], info["uname"], info["uptime"], loadline) = [x.strip() for x in ident[:12]]
+        m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s+([0-9]+(?:\.[0-9]+)?)\s+([0-9]+(?:\.[0-9]+)?)", loadline)
+        if m:
+            info["load"] = [float(m.group(1)), float(m.group(2)), float(m.group(3))]
+    # memory
+    mem_lines = secs.get("MEMORY", [])
+    for ln in mem_lines:
+        m = re.match(r"(MemTotal|MemFree|MemAvailable|SwapTotal|SwapFree|Cached|Buffers):\s+(\d+)\s+kB", ln.strip())
+        if m:
+            kb = int(m.group(2)) / 1024.0
+            if m.group(1) == "MemTotal":
+                info["mem_total_mb"] = kb
+            elif m.group(1) == "MemAvailable":
+                info["mem_available_mb"] = kb
+            elif m.group(1) == "SwapTotal":
+                info["swap_total_mb"] = kb
+            elif m.group(1) == "SwapFree":
+                info["swap_used_mb"] = max(0.0, info["swap_total_mb"] - kb)
+        else:
+            parts = ln.strip().split(None, 3)
+            if len(parts) == 4 and parts[0].isdigit():
+                try:
+                    info["procs_mem"].append({"pid": int(parts[0]), "user": parts[1],
+                                              "rss_mb": int(parts[2]) / 1024.0, "cmd": parts[3][:28]})
+                except Exception:
+                    pass
+    if info["mem_total_mb"] > 0:
+        info["mem_used_pct"] = max(0.0, min(100.0, (info["mem_total_mb"] - info["mem_available_mb"]) / info["mem_total_mb"] * 100.0))
+    info["procs_mem"] = info["procs_mem"][:8]
+    # cpu
+    cpu_lines = secs.get("CPU", [])
+    freq_vals = []
+    stats_lines = []
+    top_lines_start = None
+    for idx, ln in enumerate(cpu_lines):
+        t = ln.strip()
+        if not t:
+            continue
+        if "scaling_cur_freq" in t:
+            parts = t.split()
+            if len(parts) >= 2 and parts[-1].isdigit():
+                try:
+                    freq_vals.append(int(parts[-1]) / 1000.0)
+                except Exception:
+                    pass
+        elif t.startswith("cpu") and not t.startswith("cpufreq"):
+            stats_lines.append(t)
+        elif "%cpu" in t and "%idle" in t:
+            top_lines_start = idx + 1
+            m1 = re.search(r"(\d+)%cpu", t); m2 = re.search(r"(\d+)%idle", t)
+            if m1 and m2 and int(m1.group(1)) > 0:
+                info["cpu_pct"] = max(0.0, min(100.0, (1.0 - int(m2.group(1)) / int(m1.group(1))) * 100.0))
+        elif info["cores_online"] == "" and re.match(r"^[0-9,\-]+$", t):
+            info["cores_online"] = t
+            if "-" in t:
+                try:
+                    a, b = t.split("-", 1)
+                    info["cores_online"] = str(int(b) - int(a) + 1)
+                except Exception:
+                    pass
+    if freq_vals:
+        info["freq_min_mhz"] = min(freq_vals)
+        info["freq_max_mhz"] = max(freq_vals)
+    # per-core cpu delta from /proc/stat
+    new_ticks: dict = {}
+    core_pct: list[float] = []
+    for t in stats_lines:
+        parts = t.split()
+        name = parts[0]
+        try:
+            vals = [int(x) for x in parts[1:9]]
+        except Exception:
+            continue
+        idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+        total = sum(vals)
+        new_ticks[name] = (total, idle)
+        if prev_ticks and name in prev_ticks and name != "cpu":
+            pt, pi = prev_ticks[name]
+            dt = total - pt; di = idle - pi
+            if dt > 0:
+                core_pct.append(max(0.0, min(100.0, (1.0 - di / dt) * 100.0)))
+    if core_pct:
+        info["core_pct"] = core_pct
+        if info["cpu_pct"] <= 0.0:
+            info["cpu_pct"] = sum(core_pct) / len(core_pct)
+    elif new_ticks.get("cpu") and prev_ticks and "cpu" in prev_ticks:
+        dt = new_ticks["cpu"][0] - prev_ticks["cpu"][0]
+        di = new_ticks["cpu"][1] - prev_ticks["cpu"][1]
+        if dt > 0:
+            info["cpu_pct"] = max(0.0, min(100.0, (1.0 - di / dt) * 100.0))
+    if top_lines_start is not None:
+        for ln in cpu_lines[top_lines_start:]:
+            parts = ln.strip().split()
+            if len(parts) >= 12 and parts[0].isdigit() and parts[7] in ("S", "R", "D", "I", "T", "Z"):
+                if " ".join(parts[11:]).startswith(("top ", "top")):
+                    continue
+                try:
+                    info["procs_cpu"].append({"pid": int(parts[0]), "user": parts[1], "cpu": float(parts[8]),
+                                              "mem": float(parts[9]), "cmd": " ".join(parts[11:])[:28]})
+                except Exception:
+                    pass
+            if len(info["procs_cpu"]) >= 8:
+                break
+    info["storage"] = _parse_df(secs.get("STORAGE", []))
+    # power / thermal
+    for ln in secs.get("POWER", []):
+        t = ln.strip()
+        m = re.match(r"level:\s*(\d+)", t)
+        if m:
+            info["batt_pct"] = int(m.group(1))
+        m = re.match(r"temperature:\s*(\d+)", t)
+        if m:
+            info["batt_temp_c"] = int(m.group(1)) / 10.0
+        if t.startswith("status:"):
+            info["batt_status"] = t.split(":", 1)[1].strip()
+        if t.startswith("USB powered:"):
+            info["usb_powered"] = t.split(":", 1)[1].strip() == "true"
+        if t.startswith("AC powered:"):
+            info["ac_powered"] = t.split(":", 1)[1].strip() == "true"
+        m = re.search(r"Thermal Status:\s*(\d+)", t)
+        if m:
+            info["thermal_status"] = int(m.group(1))
+        m = re.search(r"mWakefulness=(\w+)", t)
+        if m:
+            info["wakefulness"] = m.group(1)
+    # audio / sessions / flinger / bluetooth / window
+    for ln in secs.get("AUDIO", []):
+        t = ln.strip()
+        if t.startswith("Devices:"):
+            info["devices"] = t.split(":", 1)[1].strip()
+        if "requestAudioFocus" in t or "abandonAudioFocus" in t:
+            action = "focus request" if "requestAudioFocus" in t else "focus abandon"
+            m = re.search(r"callingPack=(\S+)", t)
+            pkg = m.group(1) if m else "?"
+            info["focus"] = f"{action} · {pkg}"
+        if t.startswith("package="):
+            info["_cur_pkg"] = t.split("=", 1)[1].strip()
+        elif t.startswith("active="):
+            info["_cur_active"] = t.split("=", 1)[1].strip().lower() == "true"
+        elif "state=PlaybackState" in t:
+            m = re.search(r"state=([A-Z_]+)\(", t)
+            st = m.group(1) if m else ""
+            if info.get("_cur_active") and st:
+                info["media_app"] = info.get("_cur_pkg", "")
+                info["media_state"] = st.lower()
+        elif t.startswith("metadata:") and info.get("_cur_active"):
+            m = re.search(r"description=(.*)$", t)
+            if m and info.get("media_app") and not info["media_title"]:
+                desc = m.group(1).strip()
+                if desc.lower() != "null":
+                    info["media_title"] = desc[:60]
+    for ln in secs.get("AUDIOFLINGER", []):
+        t = ln.strip()
+        m = re.search(r"Normal mixer raw underrun counters:\s*partial=(\d+)\s+empty=(\d+)", t)
+        if m:
+            info["af_underrun_partial"] = int(m.group(1)); info["af_underrun_empty"] = int(m.group(2))
+        m = re.search(r"(\d+) Tracks of which (\d+) are active", t)
+        if m:
+            info["af_tracks_total"] = int(m.group(1)); info["af_tracks_active"] = int(m.group(2))
+        if t.startswith("Output thread"):
+            info["af_outputs"].append(t.split(",", 1)[0][:60])
+    for ln in secs.get("BLUETOOTH", []):
+        t = ln.strip()
+        if t.startswith("State:"):
+            info["bt_adapter"] = t.split(":", 1)[1].strip()
+        if "mConnectionState:" in t:
+            m = re.search(r"mConnectionState:\s*(\w+)", t)
+            if m:
+                info["bt_a2dp"] = m.group(1)
+    for ln in secs.get("NETWORK", []):
+        parts = ln.strip().split()
+        if len(parts) >= 3 and parts[0] != "lo":
+            addrs = [x for x in parts[2:] if "." in x or ":" in x]
+            info["interfaces"].append((parts[0], addrs[0] if addrs else ""))
+    for ln in secs.get("WINDOW", []):
+        t = ln.strip()
+        if t.startswith("mCurrentFocus="):
+            m = re.search(r"u\d+\s+([^}]+)\}", t)
+            if m:
+                info["focus_window"] = m.group(1).strip()
+            else:
+                m = re.search(r"\s([A-Za-z0-9_.]+/[A-Za-z0-9_.$]+)\}", t)
+                info["focus_window"] = m.group(1) if m else t.split("=", 1)[1][:50]
+        if t.startswith("mAwake="):
+            m = re.search(r"mAwake=(\w+)", t)
+            if m:
+                info["screen_on"] = m.group(1)
+            m = re.search(r"mDreamingLockscreen=(\w+)", t)
+            if m:
+                info["dreaming"] = m.group(1)
+        if "topResumedActivity=" in t:
+            m = re.search(r"ActivityRecord\{\S+\s+\S+\s+(\S+)", t)
+            if m:
+                info["top_activity"] = m.group(1)
+    info["crash_lines"] = len([x for x in secs.get("CRASHLOG", []) if x.strip()])
+    codes: list[int] = []
+    names: list[str] = []
+    for ln in secs.get("PACKAGES", []):
+        t = ln.strip()
+        m = re.match(r"versionCode=(\d+)", t)
+        if m:
+            codes.append(int(m.group(1)))
+        m = re.match(r"versionName=(\S+)", t)
+        if m:
+            names.append(m.group(1))
+    for code, name in zip(codes, names):
+        info["packages"].append((name, code))
+    info.pop("_cur_pkg", None); info.pop("_cur_active", None)
+    return info, new_ticks
+
+
+class AllDataPoller:
+    """Background collector for the ALL DATA mode: host (iMac), adb, phone system and raw agent/plugin.
+
+    Runs only while the ALL DATA page is open so it does not add dumpsys/ssh load during normal
+    operation or measurement runs. All commands are read-only diagnostics.
+    """
+
+    def __init__(self, backend: SshAdbBackend, interval: float = 3.0) -> None:
+        self.backend = backend
+        self.interval = interval
+        self.stop_event = threading.Event()
+        self.wake_event = threading.Event()
+        self.enabled = threading.Event()
+        self.lock = threading.Lock()
+        self.version = 0
+        self.latest: dict | None = None
+        self.history: dict[str, list[float]] = {
+            "host_load": [], "host_mem": [], "phone_cpu": [], "phone_mem": [],
+            "phone_temp": [], "phone_batt": [],
+        }
+        self._prev_phone_ticks: dict = {}
+        self.thread = threading.Thread(target=self._loop, name="heckler-tui-alldata", daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        self.wake_event.set()
+
+    def set_enabled(self, on: bool) -> None:
+        if on:
+            self.enabled.set()
+            self.wake_event.set()
+        else:
+            self.enabled.clear()
+
+    def force_refresh(self) -> None:
+        self.wake_event.set()
+
+    def latest_copy(self) -> dict | None:
+        with self.lock:
+            return copy.deepcopy(self.latest) if self.latest is not None else None
+
+    def pop_update(self, applied: int) -> tuple[int, dict | None]:
+        with self.lock:
+            if self.version == applied:
+                return applied, None
+            return self.version, copy.deepcopy(self.latest)
+
+    def _loop(self) -> None:
+        while not self.stop_event.is_set():
+            if not self.enabled.is_set():
+                self.wake_event.wait(0.2)
+                self.wake_event.clear()
+                continue
+            data = self.collect()
+            with self.lock:
+                self.latest = data
+                self.version += 1
+            self.wake_event.wait(self.interval)
+            self.wake_event.clear()
+
+    def _collect_host(self) -> dict:
+        out = {"target": getattr(self.backend, "host", "local") or "local", "sections": [], "error": ""}
+        try:
+            raw = self.backend.host_shell(HOST_DATA_SCRIPT, timeout=9.0)
+            out["sections"] = _marked_sections(raw, ["SYSTEM", "CPU", "MEMORY", "THERMAL", "STORAGE", "NETWORK"])
+        except Exception as e:
+            out["error"] = str(e)
+            out["sections"] = [{"name": "ERROR", "lines": [str(e)]}]
+        return out
+
+    def _collect_adb(self) -> dict:
+        out = {"sections": [], "error": ""}
+        specs = [
+            ("DEVICES", ["devices", "-l"], 4.0),
+            ("STATE", ["get-state"], 3.0),
+            ("VERSION", ["version"], 3.0),
+            ("FEATURES", ["features"], 3.0),
+        ]
+        sections = []
+        errors = []
+        for name, args, timeout in specs:
+            try:
+                raw = self.backend._run_adb(args, timeout=timeout)
+                lines = [ln.rstrip() for ln in raw.replace("\r", "").splitlines() if ln.strip()]
+                sections.append({"name": name, "lines": lines or ["(no output)"]})
+            except Exception as e:
+                errors.append(f"{name}: {e}")
+                sections.append({"name": name, "lines": [f"error: {e}"]})
+        out["sections"] = sections
+        out["error"] = "; ".join(errors)
+        return out
+
+    def _phone_script(self) -> str:
+        script = PHONE_DATA_SCRIPT
+        pkg = str(getattr(self.backend, "package", "dev.stefan.heckler") or "dev.stefan.heckler")
+        plugin_pkg = str(getattr(self.backend, "plugin_package", "") or "")
+        script += "\necho @@PACKAGES\n"
+        script += f"dumpsys package {pkg} | grep -E 'versionName|versionCode|lastUpdateTime' | head -n 6\n"
+        if plugin_pkg and re.fullmatch(r"[A-Za-z0-9._]+", plugin_pkg):
+            script += f"dumpsys package {plugin_pkg} | grep -E 'versionName|versionCode|lastUpdateTime' | head -n 6\n"
+        return script
+
+    _PHONE_SECTIONS = ["IDENTITY", "MEMORY", "CPU", "STORAGE", "POWER", "AUDIO", "AUDIOFLINGER",
+                       "BLUETOOTH", "NETWORK", "WINDOW", "CRASHLOG", "PACKAGES"]
+
+    def _collect_phone(self) -> dict:
+        out = {"sections": [], "error": ""}
+        try:
+            raw = self.backend._run_adb(["shell", self._phone_script()], timeout=20.0)
+            out["sections"] = _marked_sections(raw, self._PHONE_SECTIONS)
+        except Exception as e:
+            out["error"] = str(e)
+            out["sections"] = [{"name": "ERROR", "lines": [str(e)]}]
+        return out
+
+    def collect(self) -> dict:
+        host = self._collect_host()
+        adb = self._collect_adb()
+        phone = self._collect_phone()
+        host_info = parse_host_info(host)
+        phone_info, new_ticks = parse_phone_info(phone, self._prev_phone_ticks)
+        self._prev_phone_ticks = new_ticks
+        adb_info = parse_adb_info(adb)
+
+        def hist_add(key: str, val: float) -> None:
+            arr = self.history.setdefault(key, [])
+            arr.append(float(val))
+            if len(arr) > 80:
+                del arr[:-80]
+
+        if host_info.get("load") and host_info.get("cores"):
+            hist_add("host_load", host_info["load"][0] / max(1, host_info["cores"]) * 100.0)
+        if host_info.get("mem_used_pct", 0) > 0:
+            hist_add("host_mem", host_info["mem_used_pct"])
+        if phone_info.get("cpu_pct", 0) > 0:
+            hist_add("phone_cpu", phone_info["cpu_pct"])
+        if phone_info.get("mem_used_pct", 0) > 0:
+            hist_add("phone_mem", phone_info["mem_used_pct"])
+        if phone_info.get("batt_temp_c") is not None:
+            hist_add("phone_temp", phone_info["batt_temp_c"])
+        if phone_info.get("batt_pct", -1) >= 0:
+            hist_add("phone_batt", phone_info["batt_pct"])
+        return {
+            "ts": time.time(),
+            "host": host, "adb": adb, "phone": phone,
+            "host_info": host_info, "adb_info": adb_info, "phone_info": phone_info,
+            "history": copy.deepcopy(self.history),
+            "backend": getattr(self.backend, "label", ""),
+            "host_target": getattr(self.backend, "host", "local") or "local",
+        }
+
+
 class LiveState(DemoState):
     """Read-only TUI view model populated from heckler-agent snapshots."""
 
     def __init__(self, label: str) -> None:
         self.is_live = True
+        self.raw_snapshot: dict = {}
         self.connection_error = ""
         self.next_label = ""
         self.device = "connecting…"
@@ -1582,6 +2477,7 @@ class LiveState(DemoState):
         self.connection_error = ""
         self.phone_connected = True
         self.agent_running = True
+        self.raw_snapshot = snapshot
         st = snapshot.get("state") or {}
         evs = snapshot.get("events") or []
 
@@ -1593,10 +2489,12 @@ class LiveState(DemoState):
         run_id = st.get("runId") or "—"
         if run_id != self._last_run_id:
             self._last_run_id = run_id
+            # Also clear live run data when the agent clears its history (run_id -> "—"),
+            # so stale events/gaps/thresholds do not survive a history clear.
+            self._reset_run()
+            self._prev_title = ""
+            self._prev_running = False
             if run_id != "—":
-                self._reset_run()
-                self._prev_title = ""
-                self._prev_running = False
                 self.log = []
                 self.log.append(LogEntry(0.0, "INFO", "host", f"connected to heckler-agent · run {run_id}"))
             elif not self.log:
@@ -1995,6 +2893,33 @@ def build_status_lines(demo: DemoState, inner_w: int) -> list[Seg]:
     return lines
 
 
+def _threshold_levels(demo: DemoState) -> list[str]:
+    """Level columns for the threshold table, derived from the run's own stairLevels."""
+    cols: list[str] = []
+    for row in demo.thresholds:
+        for lvl in row.levels:
+            if lvl not in cols:
+                cols.append(lvl)
+    if not cols:
+        cols = ["30", "50", "70", "85", "100"]
+    return cols
+
+
+def _threshold_cell(row: ThresholdRow, lvl: str) -> tuple[str, str]:
+    """Return (text, style) for one stressor row at the given level."""
+    try:
+        i = row.levels.index(lvl)
+    except ValueError:
+        return "—", "dim"
+    if i >= len(row.trials) or row.trials[i] <= 0:
+        return "—", "dim"
+    hits = row.hits[i] if i < len(row.hits) else 0
+    cell = f"{hits}/{row.trials[i]}"
+    if hits <= 0:
+        return cell, "default"
+    return cell, ("good" if row.confirmed else "warn")
+
+
 def build_analysis_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     out: list[list[Seg]] = []
     w = max(40, inner_w)
@@ -2084,24 +3009,17 @@ def build_analysis_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
     out.append([])
 
     # --- thresholds ---------------------------------------------------------
-    section(f" {I_SLIDER} THRESHOLDS", "levels 30-100% · confirm 2 · cells = hits/trials")
+    th_levels = _threshold_levels(demo)
+    section(f" {I_SLIDER} THRESHOLDS", "cells = hits/trials")
     hdr = [Seg(f"{'stressor':<9}", "dim")]
-    for lvl in ("30", "50", "70", "85", "100"):
+    for lvl in th_levels:
         hdr.append(Seg(f"{lvl:>5} ", "dim"))
     hdr.append(Seg("outcome", "dim"))
     out.append(hdr)
     for row in demo.thresholds:
         line = [Seg(f"{DISPLAY[row.stressor]:<9}", "default")]
-        for i in range(5):
-            if i < len(row.trials) and row.trials[i] > 0:
-                cell = f"{row.hits[i]}/{row.trials[i]}"
-                if row.hits[i] > 0:
-                    cstyle = "good" if row.confirmed and row.hits[i] >= 2 else "warn"
-                else:
-                    cstyle = "default"
-            else:
-                cell = "—"
-                cstyle = "dim"
+        for lvl in th_levels:
+            cell, cstyle = _threshold_cell(row, lvl)
             line.append(Seg(f"{cell:>4}", cstyle))
             line.append(Seg(" ", "default"))
         if row.confirmed:
@@ -2520,6 +3438,7 @@ def build_control_lines(demo: DemoState, inner_w: int, *, command_mode: bool, co
     key("↑ ↓", "scroll focused pane")
     key("pgup/pgdn", "page scroll")
     key("g / G", "top / follow end")
+    key("\\", "ALL DATA mode (host/adb/phone/agent/plugin)")
     key("?", "all keys")
     key("q", "quit TUI" + (" (2 taps)" if demo.running else ""))
     out.append([])
@@ -3092,20 +4011,17 @@ def build_agent_wide_lines(demo: DemoState, inner_w: int) -> list[list[Seg]]:
                     Seg("  no active run · a auto · A auto+churn · m manual", "dim")])
         return out
     # thresholds
-    out.append([Seg(f" {I_SLIDER} THRESHOLDS", "agent"), Seg("  levels 30-100% · confirm 2 · cells = hits/trials", "dim")])
+    th_levels = _threshold_levels(demo)
+    out.append([Seg(f" {I_SLIDER} THRESHOLDS", "agent"), Seg("  cells = hits/trials", "dim")])
     hdr = [Seg(f"{'stressor':<9}", "dim")]
-    for lvl in ("30", "50", "70", "85", "100"):
+    for lvl in th_levels:
         hdr.append(Seg(f"{lvl:>5} ", "dim"))
     hdr.append(Seg("outcome", "dim"))
     out.append(hdr)
     for row in demo.thresholds:
         line = [Seg(f"{DISPLAY[row.stressor]:<9}", "default")]
-        for i in range(5):
-            if i < len(row.trials) and row.trials[i] > 0:
-                cell = f"{row.hits[i]}/{row.trials[i]}"
-                cstyle = ("good" if row.confirmed and row.hits[i] >= 2 else "warn") if row.hits[i] > 0 else "default"
-            else:
-                cell, cstyle = "—", "dim"
+        for lvl in th_levels:
+            cell, cstyle = _threshold_cell(row, lvl)
             line.append(Seg(f"{cell:>4}", cstyle))
             line.append(Seg(" ", "default"))
         ostyle = "good" if row.confirmed else ("accent" if "in progress" in row.outcome else "dim")
@@ -3177,6 +4093,7 @@ def build_control_lines_wide(demo: DemoState, inner_w: int, *, command_mode: boo
     key(left, "↑ ↓", "scroll focused pane")
     key(left, "pgup/pgdn", "page scroll")
     key(left, "g / G", "top / follow end")
+    key(left, "\\", "ALL DATA mode (host/adb/phone/agent/plugin)")
     key(left, "?", "all keys")
     key(left, "q", "quit TUI" + (" (2 taps)" if demo.running else ""))
 
@@ -3454,6 +4371,815 @@ def compose_frame(demo: DemoState, width: int, height: int, *,
 
 
 # ---------------------------------------------------------------------------
+# ALL DATA mode: complete host / adb / phone / agent / plugin diagnostic page
+# ---------------------------------------------------------------------------
+
+def _wrap_text_line(text: str, width: int) -> list[str]:
+    width = max(8, width)
+    if len(text) <= width:
+        return [text]
+    out: list[str] = []
+    rest = text
+    while len(rest) > width:
+        cut = rest.rfind(" ", 0, width + 1)
+        if cut < max(8, width // 2):
+            cut = width
+        out.append(rest[:cut].rstrip())
+        rest = rest[cut:].lstrip()
+    if rest:
+        out.append(rest)
+    return out or [""]
+
+
+def _flatten_json(obj, prefix: str = "", out: list[tuple[str, str]] | None = None) -> list[tuple[str, str]]:
+    if out is None:
+        out = []
+    if isinstance(obj, dict):
+        if not obj:
+            out.append((prefix or "(root)", "{}"))
+        for k, v in obj.items():
+            p = f"{prefix}.{k}" if prefix else str(k)
+            _flatten_json(v, p, out)
+    elif isinstance(obj, (list, tuple)):
+        if not obj:
+            out.append((prefix or "(root)", "[]"))
+        for i, v in enumerate(obj):
+            _flatten_json(v, f"{prefix}[{i}]", out)
+    else:
+        if obj is None:
+            val = "null"
+        elif isinstance(obj, bool):
+            val = "true" if obj else "false"
+        else:
+            val = str(obj)
+        out.append((prefix or "(root)", val))
+    return out
+
+
+def _add_kv_lines(out: list[list[Seg]], items: list[tuple[str, str]], inner_w: int,
+                  key_style: str = "dim", val_style: str = "default") -> None:
+    avail = max(12, inner_w - 4)
+    for key, val in items:
+        prefix = f"{key} = "
+        wrapped = _wrap_text_line(prefix + val, avail)
+        first = wrapped[0]
+        if first.startswith(prefix):
+            out.append([Seg("  ", "dim"), Seg(key, key_style), Seg(" = ", "dim"),
+                        Seg(first[len(prefix):], val_style)])
+        else:
+            out.append([Seg("  ", "dim"), Seg(first, val_style)])
+        for w in wrapped[1:]:
+            out.append([Seg("    " + w, val_style)])
+
+
+def _add_alldata_section(out: list[list[Seg]], title: str, style: str, inner_w: int) -> None:
+    if out:
+        out.append([])
+    label = f" {title} "
+    rule = "─" * max(0, inner_w - len(label) - 1)
+    out.append([Seg(label, style), Seg(rule, "line")])
+
+
+def _add_raw_lines(out: list[list[Seg]], lines: list[str], inner_w: int,
+                   style: str = "default", empty_text: str = "(no output)") -> None:
+    shown = False
+    for raw in lines or []:
+        text = str(raw).replace("\r", "").expandtabs(4).rstrip()
+        if not text.strip():
+            continue
+        shown = True
+        for w in _wrap_text_line(text, max(12, inner_w - 4)):
+            out.append([Seg("  ", "dim"), Seg(w, style)])
+    if not shown:
+        out.append([Seg("  " + empty_text, "dim")])
+
+
+def _add_named_sections(out: list[list[Seg]], group_style: str, sections: list[dict],
+                        inner_w: int, source_label: str) -> None:
+    if not sections:
+        out.append([Seg("  (no data collected yet)", "dim")])
+        return
+    for sec in sections:
+        name = str(sec.get("name") or "SECTION")
+        lines = sec.get("lines") or []
+        out.append([Seg(f"[{source_label}:{name}]", group_style),
+                    Seg(f"  {len(lines)} lines", "dim")])
+        _add_raw_lines(out, lines, inner_w)
+
+
+def _gauge_text(pct: float, width: int = 10) -> str:
+    try:
+        p = max(0.0, min(100.0, float(pct)))
+    except Exception:
+        p = 0.0
+    filled = int(round(p / 100.0 * width))
+    return "█" * filled + "░" * (width - filled)
+
+
+def _add_stat(out: list[list[Seg]], inner_w: int, icon: str, label: str, value: str,
+              detail: str = "", *, icon_style: str = "agent", value_style: str = "default",
+              gauge_pct: float | None = None, gauge_style: str = "accent", label_w: int = 12) -> None:
+    segs = [Seg(f" {icon} ", icon_style), Seg(f"{label:<{label_w}}", "dim")]
+    if gauge_pct is not None:
+        segs += [Seg(_gauge_text(gauge_pct, 10), gauge_style), Seg(" ")]
+    segs.append(Seg(str(value), value_style))
+    if detail:
+        segs.append(Seg("  " + str(detail), "dim"))
+    out.append(pad_segments(segs, inner_w))
+
+
+def _add_chart_stat(out: list[list[Seg]], inner_w: int, icon: str, label: str,
+                    values: list, value_text: str, detail: str = "", *, invert: bool = False,
+                    icon_style: str = "agent", value_style: str = "default",
+                    chart_style: str = "accent", label_w: int = 12) -> None:
+    prefix = f" {icon} {label:<{label_w}} "
+    prefix_len = len(prefix)
+    val_w = max(8, min(20, len(value_text)))
+    reserve = min(len(detail), 24) if detail else 0
+    chart_w = max(8, min(26, inner_w - prefix_len - val_w - 4 - reserve))
+    vals: list[float] = []
+    for v in values or []:
+        try:
+            vals.append(float(v))
+        except Exception:
+            pass
+    vals = vals[-60:]
+    if vals:
+        chart = braille_chart([-v for v in vals] if invert else vals, chart_w, rows=2)
+    else:
+        chart = [" " * chart_w, " " * chart_w]
+    out.append(pad_segments([Seg(f" {icon} ", icon_style), Seg(f"{label:<{label_w}} ", "dim"),
+                             Seg(chart[0], chart_style), Seg("  "),
+                             Seg(value_text[:val_w], value_style)], inner_w))
+    detail_avail = max(0, inner_w - prefix_len - chart_w - 2)
+    det = detail[:detail_avail] if detail_avail > 0 else ""
+    out.append(pad_segments([Seg(" " * prefix_len, "dim"), Seg(chart[1], chart_style),
+                             Seg("  " + det, "dim")], inner_w))
+
+
+def _join_columns(left: list[list[Seg]], right: list[list[Seg]], left_w: int, right_w: int) -> list[list[Seg]]:
+    rows: list[list[Seg]] = []
+    for i in range(max(len(left), len(right))):
+        l = left[i] if i < len(left) else []
+        r = right[i] if i < len(right) else []
+        rows.append(pad_segments(l, left_w) + pad_segments(r, right_w))
+    return rows
+
+
+def _add_kv_grid(out: list[list[Seg]], inner_w: int, pairs: list[tuple[str, object]], cols: int = 2) -> None:
+    if not pairs:
+        return
+    cols = max(1, cols)
+    cell_w = max(16, inner_w // cols)
+    rows = (len(pairs) + cols - 1) // cols
+    for r in range(rows):
+        line: list[Seg] = []
+        for c in range(cols):
+            idx = r * cols + c
+            cell: list[Seg] = []
+            if idx < len(pairs):
+                label, val = pairs[idx]
+                vtxt = str(val)
+                avail = max(4, cell_w - 14)
+                if len(vtxt) > avail:
+                    vtxt = vtxt[:max(1, avail - 1)] + "…"
+                cell = [Seg(f" {label:<11}", "dim"), Seg(vtxt, "default")]
+            line += pad_segments(cell, cell_w)
+        out.append(pad_segments(line, inner_w))
+
+
+def _ellipsis(text: str, width: int) -> str:
+    if width <= 0:
+        return ""
+    return text if len(text) <= width else text[:max(1, width - 1)] + "…"
+
+
+def _proc_style(cpu: float, warn: float = 50.0) -> str:
+    return "warn" if cpu >= warn else "default"
+
+
+def _alldata_host_lines(alldata: dict | None, inner_w: int) -> list[list[Seg]]:
+    out: list[list[Seg]] = []
+    ad = alldata if isinstance(alldata, dict) else {}
+    hi = ad.get("host_info") or {}
+    hist = ad.get("history") or {}
+    if not hi:
+        out.append([Seg(" collecting host data …", "warn")])
+        return out
+    up = str(hi.get("uptime") or "")
+    m = re.search(r"up\s+(.+?),\s*(?:\d+\s+users?|load average)", up)
+    up_txt = ("up " + m.group(1)) if m else up[:28]
+    out.append(pad_segments([Seg(f" {I_TERM} ", "control"), Seg(str(hi.get("hostname") or "?"), "default"),
+                             Seg(f"  {hi.get('os') or '?'}  ·  {up_txt}", "dim")], inner_w))
+    load = hi.get("load") or []
+    cores = int(hi.get("cores") or 0)
+    load_pct = (load[0] / cores * 100.0) if (load and cores > 0) else 0.0
+    detail = (f"{load[0]:.2f} {load[1]:.2f} {load[2]:.2f} · {cores} cores" if len(load) >= 3 else f"{cores} cores")
+    _add_chart_stat(out, inner_w, I_BOLT, "CPU load", hist.get("host_load"), f"{load_pct:.0f}%", detail,
+                    icon_style="control", value_style="warn" if load_pct >= 80 else "default", chart_style="control")
+    mem_pct = float(hi.get("mem_used_pct") or 0.0)
+    tot_gb = float(hi.get("mem_total_mb") or 0) / 1024.0
+    used_gb = float(hi.get("mem_used_mb") or 0) / 1024.0
+    detail = f"{used_gb:.1f}/{tot_gb:.0f} GB"
+    mp = hi.get("mem_pressure")
+    if mp is not None:
+        detail += f" · {float(mp) / 1024.0:.1f} GB free"
+    _add_chart_stat(out, inner_w, I_CHIP, "Memory", hist.get("host_mem"), f"{mem_pct:.0f}%", detail,
+                    icon_style="control", value_style="warn" if mem_pct >= 85 else "default", chart_style="control")
+    disk = hi.get("disk") or {}
+    if disk:
+        _add_stat(out, inner_w, I_DISK, "Disk /", f"{disk.get('pct', 0)}%",
+                  _ellipsis(f"{disk.get('used', '?')} / {disk.get('size', '?')} · {disk.get('avail', '?')} free", max(8, inner_w - 33)),
+                  icon_style="control", gauge_pct=disk.get("pct", 0), gauge_style="control")
+    th = str(hi.get("thermal") or "").strip()
+    if th:
+        short = th if len(th) <= inner_w - 20 else th[:max(8, inner_w - 23)].rstrip() + "…"
+        out.append(pad_segments([Seg(f" {I_TEMP} ", "control"), Seg("thermal ", "dim"), Seg(short, "default")], inner_w))
+    out.append(pad_segments([Seg(f" {I_WIFI} ", "control"), Seg("net ", "dim"),
+                             Seg(f"{hi.get('estab', 0)} established connections", "default")], inner_w))
+    out.append([Seg(f" {I_COGS} TOP PROCESSES — CPU (iMac)", "title")])
+    procs = hi.get("procs_cpu") or []
+    if not procs:
+        out.append([Seg("  n/a", "dim")])
+    for p in procs[:5]:
+        cpu = float(p.get("cpu") or 0.0)
+        out.append(pad_segments([Seg("  ", "dim"), Seg(f"{str(p.get('cmd', '?')):<20}", "default"),
+                                 Seg(f"{cpu:5.1f}% ", _proc_style(cpu)),
+                                 Seg(f"mem {float(p.get('mem') or 0):4.1f}% · {float(p.get('rss_mb') or 0):,.0f} MB", "dim")], inner_w))
+    mem_procs = hi.get("procs_mem") or []
+    if mem_procs:
+        out.append([Seg(f" {I_CHIP} TOP PROCESSES — memory", "title")])
+        for p in mem_procs[:3]:
+            out.append(pad_segments([Seg("  ", "dim"), Seg(f"{str(p.get('cmd', '?')):<20}", "default"),
+                                     Seg(f"{float(p.get('rss_mb') or 0) / 1024.0:5.2f} GB ", "default"),
+                                     Seg(f"CPU {float(p.get('cpu') or 0):4.1f}%", "dim")], inner_w))
+    return out
+
+
+def _alldata_adb_lines(demo: DemoState, alldata: dict | None, inner_w: int) -> list[list[Seg]]:
+    out: list[list[Seg]] = []
+    ad = alldata if isinstance(alldata, dict) else {}
+    ai = ad.get("adb_info") or {}
+    if not ai:
+        out.append([Seg(" collecting adb data …", "warn")])
+        return out
+    devs = ai.get("devices") or []
+    if devs:
+        d = devs[0]
+        out.append(pad_segments([Seg(f" {I_PHONE} ", "control"), Seg(str(d.get("model") or d.get("serial") or "device"), "default")], inner_w))
+        st = str(d.get("state") or ai.get("state") or "?")
+        ok = st == "device"
+        _add_stat(out, inner_w, I_CIRCLE, "link", st, "", icon_style="good" if ok else "bad",
+                  value_style="good" if ok else "bad", label_w=8)
+        out.append(pad_segments([Seg(f" {I_CIRCLE} ", "control"), Seg(f"{'serial':<8}", "dim"), Seg(str(d.get("serial") or "—"), "default")], inner_w))
+        if d.get("device"):
+            out.append(pad_segments([Seg(f" {I_TERM} ", "control"), Seg(f"{'device':<8}", "dim"), Seg(str(d.get("device")), "default"),
+                                     Seg(f" · tr {d.get('transport') or '—'}", "dim")], inner_w))
+    else:
+        out.append([Seg(f" {I_NO} no adb device detected", "bad")])
+    ver = str(ai.get("version") or "")
+    m = re.search(r"(\d+\.\d+\.\d+)", ver)
+    _add_stat(out, inner_w, I_TERM, "adb", (m.group(1) if m else ver[:18]) or "—",
+              f"{ai.get('features', 0)} features", icon_style="control", label_w=8)
+    target = str(ad.get("host_target") or "local")
+    if "@" in target:
+        target = target.split("@", 1)[1]
+    backend = str(ad.get("backend") or "?")
+    backend_short = backend.split()[0] if backend else "?"
+    out.append(pad_segments([Seg(f" {I_COGS} ", "control"), Seg(f"{'host':<8}", "dim"), Seg(_ellipsis(target, max(4, inner_w - 12)), "dim")], inner_w))
+    out.append(pad_segments([Seg(f" {I_COGS} ", "control"), Seg(f"{'via':<8}", "dim"), Seg(backend_short[:max(4, inner_w - 12)], "dim")], inner_w))
+    pi = ad.get("phone_info") or {}
+    pkgs = pi.get("packages") or []
+    if pkgs:
+        out.append([Seg(f" {I_APPS} APPS", "title")])
+        labels = ["heckler-agent", "plugin app"]
+        short_labels = ["heckler", "plugin", "app"]
+        for i, (name, code) in enumerate(pkgs[:3]):
+            label = short_labels[i] if i < len(short_labels) else "app"
+            ver_txt = str(name)
+            code_txt = f" ({code})"
+            if len(f" {label:<8}{ver_txt}{code_txt}") + 3 > inner_w:
+                code_txt = ""
+            out.append(pad_segments([Seg(f" {I_CHIP} ", "control"), Seg(f"{label:<8}", "dim"),
+                                     Seg(ver_txt, "default"), Seg(code_txt, "dim")], inner_w))
+    ts = ad.get("ts")
+    if isinstance(ts, (int, float)):
+        age = max(0.0, time.time() - ts)
+        out.append(pad_segments([Seg(f" {I_CLOCK} ", "control"), Seg(f"age {age:.1f} s", "good" if age <= 8 else "warn")], inner_w))
+    return out
+
+
+def _alldata_phone_lines(alldata: dict | None, inner_w: int) -> list[list[Seg]]:
+    ad = alldata if isinstance(alldata, dict) else {}
+    pi = ad.get("phone_info") or {}
+    hist = ad.get("history") or {}
+    if not pi:
+        return [[Seg(" collecting phone telemetry …", "warn")]]
+    left_w = inner_w // 2
+    right_w = inner_w - left_w
+    left: list[list[Seg]] = []
+    right: list[list[Seg]] = []
+    left.append(pad_segments([Seg(f" {I_PHONE} ", "agent"), Seg(f"{pi.get('manufacturer', '')} {pi.get('model', '?')}".strip(), "default"),
+                              Seg(f"  Android {pi.get('release', '?')} · SDK {pi.get('sdk', '?')}", "dim")], left_w))
+    up = str(pi.get("uptime") or "")
+    m = re.search(r"up\s+(.+?),\s*\d+\s+users?", up)
+    up_txt = ("up " + m.group(1)) if m else up[:26]
+    load = pi.get("load") or []
+    load_txt = f"load {' '.join(f'{v:.1f}' for v in load[:3])}" if load else ""
+    left.append(pad_segments([Seg(f" {I_CLOCK} ", "agent"), Seg(f"{up_txt}", "dim"), Seg(f" · {load_txt}", "dim")], left_w))
+    cpu_pct = float(pi.get("cpu_pct") or 0.0)
+    freq_detail = f"freq {pi.get('freq_min_mhz', 0):.0f}-{pi.get('freq_max_mhz', 0):.0f} MHz · {pi.get('cores_online', '?')} cores"
+    _add_chart_stat(left, left_w, I_BOLT, "CPU", hist.get("phone_cpu"), f"{cpu_pct:.0f}%", freq_detail,
+                    value_style="warn" if cpu_pct >= 85 else "default")
+    cps = pi.get("core_pct") or []
+    if cps:
+        mini = " ".join(f"{int(round(c)):>3}" for c in cps[:8])
+        left.append(pad_segments([Seg(f" {I_COGS} ", "agent"), Seg(f"{'core %':<12}", "dim"), Seg(mini, "default")], left_w))
+    mem_pct = float(pi.get("mem_used_pct") or 0.0)
+    mem_detail = (f"avail {pi.get('mem_available_mb', 0):.0f}/{pi.get('mem_total_mb', 0):.0f} · "
+                  f"sw {pi.get('swap_used_mb', 0):.0f}/{pi.get('swap_total_mb', 0):.0f}")
+    _add_chart_stat(left, left_w, I_CHIP, "Memory", hist.get("phone_mem"), f"{mem_pct:.0f}%", mem_detail,
+                    invert=True, value_style="warn" if mem_pct >= 85 else "default")
+    st = pi.get("storage") or {}
+    if st:
+        _add_stat(left, left_w, I_DISK, "Storage", f"{st.get('pct', 0)}%",
+                  f"{st.get('used', '?')} / {st.get('size', '?')} · {st.get('avail', '?')} free",
+                  icon_style="agent", gauge_pct=st.get("pct", 0))
+    batt = pi.get("batt_pct", -1)
+    btemp = pi.get("batt_temp_c")
+    btxt = f"{batt}%" if batt >= 0 else "—"
+    detail = (f"{btemp:.1f}°C" if btemp is not None else "temp —")
+    if pi.get("usb_powered"):
+        detail += " · USB"
+    elif pi.get("ac_powered"):
+        detail += " · AC"
+    _add_stat(left, left_w, I_TEMP, "Battery", btxt, detail, icon_style="agent",
+              gauge_pct=batt if batt >= 0 else None, gauge_style="good" if batt >= 30 else "warn",
+              value_style="warn" if (btemp or 0) >= 40 else "default")
+    therm = pi.get("thermal_status", -1)
+    left.append(pad_segments([Seg(f" {I_TEMP} ", "agent"), Seg(f"{'thermal':<12}", "dim"),
+                              Seg(f"status {therm}" if therm >= 0 else "status —", "default"),
+                              Seg(f" · wake {pi.get('wakefulness') or '—'}", "dim")], left_w))
+
+    # right column: audio path / media / flinger / bluetooth / window / network
+    right.append(pad_segments([Seg(f" {I_VOL} ", "agent"), Seg("AUDIO ROUTE  ", "dim"),
+                               Seg(str(pi.get("devices") or "—")[:max(10, right_w - 18)], "default")], right_w))
+    if pi.get("focus"):
+        right.append(pad_segments([Seg(f" {I_FLAG} ", "agent"), Seg("focus  ", "dim"),
+                                   Seg(str(pi.get("focus"))[:max(10, right_w - 12)], "default")], right_w))
+    if pi.get("media_app"):
+        media_txt = f"{str(pi.get('media_app')).split('.')[-1]} {pi.get('media_state', '')}"
+        if pi.get("media_title"):
+            media_txt += f" · {pi['media_title']}"
+        right.append(pad_segments([Seg(f" {I_MUSIC} ", "agent"), Seg("media  ", "dim"),
+                                   Seg(_ellipsis(media_txt, max(10, right_w - 12)), "default")], right_w))
+    af = []
+    if pi.get("af_underrun_partial") is not None:
+        af.append(f"underrun partial {pi.get('af_underrun_partial')} empty {pi.get('af_underrun_empty')}")
+    if pi.get("af_tracks_active") is not None:
+        af.append(f"tracks {pi.get('af_tracks_active')}/{pi.get('af_tracks_total')} active")
+    if af:
+        right.append(pad_segments([Seg(f" {I_VOL} ", "agent"), Seg("flinger  ", "dim"),
+                                   Seg(" · ".join(af)[:max(10, right_w - 14)], "default")], right_w))
+    bt = f"adapter {pi.get('bt_adapter') or '—'}"
+    if pi.get("bt_a2dp"):
+        bt += f" · a2dp {pi.get('bt_a2dp')}"
+    right.append(pad_segments([Seg(f" {I_WIFI} ", "agent"), Seg("bluetooth  ", "dim"),
+                               Seg(bt[:max(10, right_w - 16)], "default")], right_w))
+    win = []
+    if pi.get("focus_window"):
+        win.append(str(pi["focus_window"]))
+    if pi.get("screen_on") is not None:
+        win.append(f"screen {pi.get('screen_on')}")
+    if pi.get("dreaming") is not None:
+        win.append(f"dream {pi.get('dreaming')}")
+    if win:
+        right.append(pad_segments([Seg(f" {I_TERM} ", "agent"), Seg("window  ", "dim"),
+                                   Seg(" · ".join(win)[:max(10, right_w - 12)], "default")], right_w))
+    if pi.get("interfaces"):
+        ifs = " · ".join(f"{n} {a}".strip() for n, a in pi["interfaces"][:3])
+        right.append(pad_segments([Seg(f" {I_WIFI} ", "agent"), Seg("net  ", "dim"),
+                                   Seg(ifs[:max(10, right_w - 10)], "default")], right_w))
+    crash_n = int(pi.get("crash_lines") or 0)
+    right.append(pad_segments([Seg(f" {I_WARN if crash_n else I_OK} ", "warn" if crash_n else "good"),
+                               Seg(f"crash log {crash_n} line(s)", "warn" if crash_n else "dim")], right_w))
+    # simple distribution / context line for screen summary
+    right.append(pad_segments([Seg(f" {I_PHONE} ", "agent"), Seg("serial ", "dim"),
+                               Seg(str(pi.get("serial") or "—")[:max(8, right_w - 12)], "dim")], right_w))
+    rows = _join_columns(left, right, left_w, right_w)
+    extra_pairs = [
+        ("device", pi.get("device") or "—"), ("abi", pi.get("abi") or "—"),
+        ("board", pi.get("board") or "—"), ("top act", pi.get("top_activity") or pi.get("focus_window") or "—"),
+        ("bt", f"{pi.get('bt_adapter') or '—'} / {pi.get('bt_a2dp') or '—'}"),
+        ("outputs", len(pi.get("af_outputs") or [])),
+        ("ifs", len(pi.get("interfaces") or [])),
+        ("kernel", " ".join(str(pi.get("uname") or "—").split()[:3])),
+    ]
+    _add_kv_grid(rows, inner_w, extra_pairs, cols=2)
+    return rows
+
+
+def _agent_state_telemetry(demo: DemoState) -> tuple[dict, dict]:
+    raw = getattr(demo, "raw_snapshot", None)
+    if isinstance(raw, dict):
+        st = raw.get("state") or {}
+        tel = st.get("telemetry") or {}
+        if isinstance(st, dict) and isinstance(tel, dict):
+            return st, tel
+    return {}, {}
+
+
+def _alldata_agent_lines(demo: DemoState, alldata: dict | None, inner_w: int) -> list[list[Seg]]:
+    out: list[list[Seg]] = []
+    st, tel = _agent_state_telemetry(demo)
+    if not st:
+        out.append([Seg(" no live agent snapshot (live mode required)", "warn")])
+        return out
+    mode = str(st.get("mode") or "")
+    run_txt = "AUTO" if mode == "auto" else ("MANUAL" if mode == "manual" else "IDLE")
+    running = bool(st.get("running"))
+    phase = str((st.get("phase") or {}).get("title") or "idle")
+    out.append(pad_segments([Seg(f" {I_FLAG} ", "agent"), Seg(f"{run_txt:<6}", "good" if running else "warn"),
+                             Seg(f" {phase[:max(10, inner_w - 46)]}", "default"),
+                             Seg(f" · {st.get('runId') or '—'}", "dim")], inner_w))
+    capture = (st.get("capture") or {})
+    cap_state = str(tel.get("captureState") or capture.get("state") or "tap-only")
+    cap_short = "ON" if cap_state.startswith("listening") else "tap-only"
+    gap_txt = f"{len(demo.gaps)} gap(s)"
+    out.append(pad_segments([Seg(f" {I_CLOCK} ", "agent"), Seg(f"{fmt_time(demo.elapsed)} / {fmt_time(demo.budget_s)}", "default"),
+                             Seg(f" · cutouts {len(demo.active_events)} · {gap_txt}", "dim"),
+                             Seg(f" · capture {cap_short}", "capture" if cap_short == "ON" else "dim"),
+                             Seg(f" · safety {'OK' if demo.safety_ok else 'LIMIT'}", "good" if demo.safety_ok else "bad")], inner_w))
+    app_cpu = float(tel.get("appCpuPct") if tel.get("appCpuPct") is not None else demo.cpu_now)
+    freq = float(tel.get("freqLoadPct") if tel.get("freqLoadPct") is not None else demo.freq_now)
+    workers = int(tel.get("workers") if tel.get("workers") is not None else 0)
+    _add_chart_stat(out, inner_w, I_BOLT, "App CPU", demo.cpu_hist, f"{app_cpu:.0f}%",
+                    f"freq load {freq:.0f}% · {workers} workers",
+                    value_style="warn" if app_cpu >= 85 else "default")
+    mem_av = float(tel.get("memAvailableMb") if tel.get("memAvailableMb") is not None else demo.mem_now)
+    mem_total = float(tel.get("memTotalMb") or 0)
+    mem_used = float(tel.get("memUsedPct") or 0)
+    swap_used = float(tel.get("swapUsedMb") or 0); swap_total = float(tel.get("swapTotalMb") or 0)
+    mem_detail = f"{mem_used:.0f}% used" + (f" · total {mem_total:.0f} MB" if mem_total else "")
+    if swap_total > 0:
+        mem_detail += f" · swap {swap_used:.0f}/{swap_total:.0f} MB"
+    _add_chart_stat(out, inner_w, I_CHIP, "Memory", demo.mem_hist, f"{mem_av:.0f} MB", mem_detail,
+                    invert=True, value_style="warn" if mem_av < 600 else "default")
+    zone = float(tel.get("thermalZoneMaxC") if tel.get("thermalZoneMaxC") is not None else demo.zone_now)
+    btemp = tel.get("batteryTempC"); bpct = tel.get("batteryPct", demo.batt_pct)
+    th_detail = f"limit 80 · batt {btemp if btemp is not None else '—'}°C / {bpct}%"
+    _add_chart_stat(out, inner_w, I_TEMP, "Thermal", demo.zone_hist, f"{zone:.1f}°C", th_detail,
+                    value_style="warn" if zone >= 76 else "default")
+    dbfs = float(tel.get("dbfs") if tel.get("dbfs") is not None else demo.dbfs_now)
+    last_gap = f"last {demo.gaps[-1].duration_ms} ms" if demo.gaps else "last —"
+    gap_act = "GAP ACTIVE" if (tel.get("audioGap") or demo.gap_active) else "no gap"
+    _add_chart_stat(out, inner_w, I_VOL, "Audio", demo.dbfs_hist, f"{dbfs:.0f} dBFS",
+                    f"{cap_short} · {gap_act} · {last_gap}",
+                    value_style="bad" if gap_act == "GAP ACTIVE" else "default", chart_style="capture")
+    storage_free = tel.get("storageFreeMb")
+    io_w = float(tel.get("ioWriteMb") or demo.io_w)
+    io_r = float(tel.get("ioReadMb") or demo.io_r)
+    net_b = tel.get("netBytes", 0)
+    net_e = tel.get("netErrors", 0)
+    notif = tel.get("notifPosted", 0)
+    _add_chart_stat(out, inner_w, I_DISK, "Storage/IO", demo.io_hist,
+                    f"{storage_free if storage_free is not None else '—'} MB",
+                    f"io w {io_w:.1f} / r {io_r:.1f} MB · net {net_b} B/{net_e} err · notif {notif}",
+                    chart_style="agent")
+    per_core = tel.get("perCorePct") or []
+    if isinstance(per_core, list) and per_core:
+        mini = " ".join(f"{float(v):>3.0f}" for v in per_core[:8])
+        out.append(pad_segments([Seg(f" {I_COGS} ", "agent"), Seg(f"{'core %':<12}", "dim"), Seg(mini, "default")], inner_w))
+    inten = tel.get("intensities") or st.get("intensities") or {}
+    stress_txt = " · ".join(f"{DISPLAY.get(str(k), str(k))} {float(v):.0f}%" for k, v in inten.items() if float(v) > 0.5) or "none"
+    out.append(pad_segments([Seg(f" {I_SLIDER} ", "agent"), Seg(f"{'stress':<12}", "dim"), Seg(stress_txt[:max(10, inner_w - 16)], "default")], inner_w))
+    route = str(tel.get("audioRoute") or demo.audio_route or "—").replace("bluetooth ", "bt ")
+    vol = tel.get("volumeMusic"); vmax = tel.get("volumeMax")
+    screen = "on" if tel.get("screenOn") else "off"
+    keyguard = "locked" if tel.get("keyguardLocked") else "unlocked"
+    wifi = "on" if tel.get("wifiActive") else "off"
+    mob = "on" if tel.get("mobileDataActive") else "off"
+    ctx = f"screen {screen}/{keyguard} · route {route} · vol {vol}/{vmax} · wifi {wifi} · mobile {mob}"
+    out.append(pad_segments([Seg(f" {I_WIFI} ", "agent"), Seg(f"{'context':<12}", "dim"), Seg(ctx[:max(10, inner_w - 16)], "default")], inner_w))
+    freqs = tel.get("coreFreqsMhz") or []
+    freq_txt = "/".join(str(v) for v in freqs[:8]) if isinstance(freqs, list) and freqs else "—"
+    extra_pairs = [
+        ("cpu raw", tel.get("cpuPct")), ("cpu src", tel.get("cpuSource") or "—"),
+        ("core freq", freq_txt), ("low mem", tel.get("memLowMemory")),
+        ("thermal st", tel.get("thermalStatus")), ("music act", tel.get("audioMusicActive")),
+        ("gpu gl", tel.get("gpuGl")), ("audio stop", st.get("audioStopActive")),
+        ("markers", len(st.get("markers") or [])), ("thresholds", len(st.get("thresholds") or [])),
+        ("mon markers", len(st.get("monitorMarkers") or [])), ("combos", len(st.get("combos") or [])),
+        ("button", st.get("buttonMode") or "—"), ("overlay", st.get("overlayActive")),
+        ("reduce fx", st.get("reduceEffects")), ("sample #", tel.get("seq")),
+        ("elapsed ms", st.get("elapsedMs")), ("mon log", (st.get("monitorLog") or {}).get("file") or "—"),
+    ]
+    _add_kv_grid(out, inner_w, extra_pairs, cols=2)
+    return out
+
+
+def _alldata_plugin_lines(demo: DemoState, alldata: dict | None, inner_w: int) -> list[list[Seg]]:
+    out: list[list[Seg]] = []
+    probes = getattr(demo, "probes_raw", None)
+    if not isinstance(probes, dict) or not probes:
+        raw = getattr(demo, "raw_snapshot", None)
+        if isinstance(raw, dict) and isinstance(raw.get("probes"), dict):
+            probes = raw.get("probes")
+    if not isinstance(probes, dict) or not probes:
+        out.append([Seg(f" {I_HEART} no plugin probe source in agent snapshot", "warn")])
+        out.append([Seg("  start the instrumented app and play a track (plugin debug build)", "dim")])
+        return out
+    src = "plugin:nocturne" if "plugin:nocturne" in probes else sorted(probes.keys())[0]
+    info = probes.get(src) or {}
+    last = info.get("last") or {}
+    metrics = last.get("metrics") or {}
+    labels = last.get("labels") or {}
+    try:
+        age = float(info.get("ageMs", -1)) / 1000.0
+    except Exception:
+        age = -1.0
+    fresh = 0.0 <= age <= 3.0
+    state_label = str(labels.get("stateLabel") or metrics.get("state") or "—")
+    play_ready = int(metrics.get("playReady", 0) or 0) == 1
+    playing = int(metrics.get("playing", 0) or 0) == 1
+    when_ready = int(metrics.get("playWhenReady", 0) or 0) == 1
+    out.append(pad_segments([Seg(f" {I_HEART} ", "plugin"), Seg(src, "plugin"),
+                             Seg(f"  {I_CIRCLE} {age:.1f} s", "good" if fresh else "warn"),
+                             Seg(f" · {state_label}", "default"),
+                             Seg(f" · playReady {'YES' if play_ready else 'no'}", "good" if play_ready else "bad"),
+                             Seg(f" · playing {'yes' if playing else 'no'} / whenReady {'yes' if when_ready else 'no'}", "dim")], inner_w))
+    title = str(labels.get("title") or labels.get("radioName") or labels.get("track") or "—")
+    artist = str(labels.get("artist") or labels.get("radioSong") or "")
+    source = str(labels.get("source") or ("radio" if metrics.get("radioActive") else "local"))
+    qcount = metrics.get("queueCount", 0); qidx = metrics.get("queueIndex", 0)
+    track_txt = (title + (f" — {artist}" if artist else ""))
+    out.append(pad_segments([Seg(f" {I_MUSIC} ", "plugin"), Seg(track_txt[:max(12, inner_w - 36)], "default"),
+                             Seg(f" · {source} · queue {qidx}/{qcount}", "dim")], inner_w))
+    pos = float(metrics.get("positionMs", 0) or 0) / 1000.0
+    dur = float(metrics.get("durationMs", 0) or 0) / 1000.0
+    rem = float(metrics.get("remainingMs", 0) or 0) / 1000.0
+    if dur > 0:
+        pct = max(0.0, min(100.0, pos / dur * 100.0))
+        out.append(pad_segments([Seg(f" {I_PLAY} ", "plugin"), Seg(_gauge_text(pct, 22), "plugin"),
+                                 Seg(f" {fmt_track_time(pos)} / {fmt_track_time(dur)}", "default"),
+                                 Seg(f" · rem {fmt_track_time(rem)}", "dim")], inner_w))
+    else:
+        out.append(pad_segments([Seg(f" {I_PAUSE} ", "plugin"), Seg(f"{'position':<10}", "dim"),
+                                 Seg(f"{fmt_track_time(pos)} · duration — · rem {fmt_track_time(rem)}", "default")], inner_w))
+    phist = (getattr(demo, "probe_hist", None) or {}).get(src, {})
+    buffer_vals = phist.get("bufferedAheadMs") or []
+    buf_ms = float(metrics.get("bufferedAheadMs", 0) or 0)
+    buffering = metrics.get("bufferingEvents", 0)
+    under = metrics.get("underrunCount", 0)
+    sink_e = metrics.get("sinkErrorCount", 0); codec_e = metrics.get("codecErrorCount", 0); player_e = metrics.get("playerErrorCount", 0)
+    _add_chart_stat(out, inner_w, I_HEART, "Buffer", buffer_vals, f"{buf_ms:.0f} ms",
+                    f"buffering {buffering} · underruns {under} · errors sink/codec/player {sink_e}/{codec_e}/{player_e}",
+                    icon_style="plugin", value_style="bad" if under or sink_e or codec_e or player_e else "default",
+                    chart_style="plugin")
+    fmt = f"format {metrics.get('audioSampleRate', 0)} Hz · ch 0x{int(metrics.get('audioChannelConfig', 0) or 0):x} · enc {metrics.get('audioEncoding', 0)} · buf {metrics.get('audioBufferSize', 0)} · init {metrics.get('audioTrackInitCount', 0)} · offload {metrics.get('audioOffload', 0)} · tunnel {metrics.get('audioTunneling', 0)}"
+    out.append(pad_segments([Seg(f" {I_SLIDER} ", "plugin"), Seg(f"{'audio':<12}", "dim"), Seg(fmt[:max(10, inner_w - 16)], "default")], inner_w))
+    bg_busy = metrics.get("bgBusy", 0)
+    bg_line = (f"bg busy {bg_busy} · wave {metrics.get('waveformDecoding', 0)} · analysis {metrics.get('analysisRunning', 0)} "
+               f"· meta {metrics.get('metaActive', 0)}/{metrics.get('metaQueued', 0)} · search {metrics.get('searchIndexing', 0)} · cache {metrics.get('cacheFillRunning', 0)}")
+    out.append(pad_segments([Seg(f" {I_COGS} ", "plugin"), Seg(f"{'background':<12}", "dim"), Seg(bg_line[:max(10, inner_w - 16)], "default")], inner_w))
+    bg_set = (f"preflight bg {'ok' if int(metrics.get('preflightBackground', 0) or 0) == 1 else 'NO'} "
+              f"· quiet {metrics.get('backgroundQuiet', 0)} · settingsOff {metrics.get('backgroundSettingsOff', 0)} "
+              f"· scan {metrics.get('scanWhilePlaying', 0)}/{metrics.get('scanOthers', 0)}/{metrics.get('scanWhenIdle', 0)} "
+              f"· songJump {metrics.get('songJumpEnabled', 0)} · segs {metrics.get('songSegments', 0)}")
+    out.append(pad_segments([Seg(f" {I_FLAG} ", "plugin"), Seg(f"{'preflight':<12}", "dim"), Seg(bg_set[:max(10, inner_w - 16)], "default")], inner_w))
+    modes = (f"focus {metrics.get('audioFocus', 0)} · loopXF {metrics.get('loopCrossfade', 0)} · trackXF {metrics.get('trackCrossfade', 0)} "
+             f"· radio {metrics.get('radioSource', 0)} · repeat {metrics.get('repeatOne', 0)} · scrub {metrics.get('scrubbing', 0)} "
+             f"· fade {metrics.get('fadingOut', 0)}")
+    out.append(pad_segments([Seg(f" {I_PLAY} ", "plugin"), Seg(f"{'state flags':<12}", "dim"), Seg(modes[:max(10, inner_w - 16)], "default")], inner_w))
+    modes2 = (f"timer {metrics.get('timerRemaining', -1)} · peak {metrics.get('peakActive', 0)} "
+              f"· mode {metrics.get('transitionMode', 0)} · xfade {metrics.get('crossfadeMs', 0)} ms "
+              f"· underrun buf {metrics.get('underrunBufferMs', 0)} ms")
+    out.append(pad_segments([Seg(f" {I_CLOCK} ", "plugin"), Seg(f"{'timing':<12}", "dim"), Seg(modes2[:max(10, inner_w - 16)], "default")], inner_w))
+    events = []
+    for ev in (info.get("events") or []):
+        if isinstance(ev, dict):
+            events.append(ev)
+    if not events:
+        events = [e for e in (getattr(demo, "probe_events", None) or []) if isinstance(e, dict)]
+    events = events[-8:]
+    out.append([Seg(f" {I_LIST} PLUGIN EVENTS", "title"), Seg(f"  last {len(events)}", "dim")])
+    if not events:
+        out.append([Seg("  no plugin events recorded", "dim")])
+    for ev in reversed(events):
+        etype = str(ev.get("type") or "event")
+        detail = str(ev.get("detail") or "")
+        role = str(ev.get("role") or "")
+        style = "warn" if etype in ("underrun", "sink_error", "codec_error", "player_error", "load_error", "output_lost") else "plugin"
+        prefix = f"{etype}" + (f" [{role}]" if role else "")
+        out.append(pad_segments([Seg("  ", "dim"), Seg(f"{prefix:<18}", style), Seg(detail[:max(8, inner_w - 22)], "dim")], inner_w))
+    return out
+
+
+def _alldata_phone_detail_lines(alldata: dict | None, inner_w: int) -> list[list[Seg]]:
+    ad = alldata if isinstance(alldata, dict) else {}
+    pi = ad.get("phone_info") or {}
+    if not pi:
+        return [[Seg(" collecting phone process data …", "warn")]]
+    left_w = inner_w // 2
+    right_w = inner_w - left_w
+    left: list[list[Seg]] = [[Seg(f" {I_BOLT} TOP PROCESSES — CPU (phone)", "title")]]
+    for p in (pi.get("procs_cpu") or [])[:8]:
+        cpu = float(p.get("cpu") or 0.0)
+        left.append(pad_segments([Seg("  ", "dim"), Seg(f"{str(p.get('cmd', '?'))[:24]:<24}", "default"),
+                                  Seg(f"{cpu:5.1f}% ", _proc_style(cpu)),
+                                  Seg(f"mem {float(p.get('mem') or 0):4.1f}%", "dim")], left_w))
+    right: list[list[Seg]] = [[Seg(f" {I_CHIP} TOP PROCESSES — memory (phone)", "title")]]
+    for p in (pi.get("procs_mem") or [])[:8]:
+        right.append(pad_segments([Seg("  ", "dim"), Seg(f"{str(p.get('cmd', '?'))[:24]:<24}", "default"),
+                                   Seg(f"{float(p.get('rss_mb') or 0):6.0f} MB", "default"),
+                                   Seg(f" · {str(p.get('user', ''))[:10]}", "dim")], right_w))
+    return _join_columns(left, right, left_w, right_w)
+
+
+def _alldata_events_lines(demo: DemoState, alldata: dict | None, inner_w: int) -> list[list[Seg]]:
+    out: list[list[Seg]] = []
+    active = [e for e in demo.events if not e.undone]
+    out.append([Seg(f" {I_HAND} AGENT — cutouts", "title"), Seg(f"  {len(active)} active", "dim")])
+    if not active:
+        out.append([Seg("  none", "dim")])
+    for ev in active[-3:]:
+        out.append(pad_segments([Seg(f"  {fmt_clock_time(ev.t)}  ", "events"), Seg(f"{ev.source:<8}", "dim"),
+                                 Seg(f"{ev.stress:<12}"[:12], "default"), Seg(ev.phase[:max(8, inner_w - 36)], "dim")], inner_w))
+    out.append([Seg(f" {I_GAP} AGENT — objective gaps", "capture"), Seg(f"  {len(demo.gaps)} total", "dim")])
+    if not demo.gaps:
+        out.append([Seg("  none", "dim")])
+    for g in demo.gaps[-4:]:
+        out.append(pad_segments([Seg(f"  {fmt_clock_time(g.t)}  ", "capture"), Seg(f"{g.duration_ms:>5} ms  ", "capture"),
+                                 Seg(f"min {g.min_dbfs:6.1f} dBFS  ", "dim"), Seg(g.phase[:max(8, inner_w - 42)], "default")], inner_w))
+    if demo.audio_stops:
+        last_st = demo.audio_stops[-1]
+        out.append(pad_segments([Seg(f" {I_PAUSE} audio stop ", "events"),
+                                 Seg(f"{fmt_clock_time(last_st.t)} · {last_st.duration(demo.elapsed):.1f} s", "default")], inner_w))
+    probes = getattr(demo, "probes_raw", None)
+    if isinstance(probes, dict) and probes:
+        src = "plugin:nocturne" if "plugin:nocturne" in probes else sorted(probes.keys())[0]
+        info = probes.get(src) or {}
+        evs = [e for e in (info.get("events") or []) if isinstance(e, dict)][-3:]
+        out.append([Seg(f" {I_HEART} PLUGIN — recent events", "plugin"), Seg(f"  {len(evs)} shown", "dim")])
+        if not evs:
+            out.append([Seg("  none", "dim")])
+        for ev in reversed(evs):
+            etype = str(ev.get("type") or "event")
+            detail = str(ev.get("detail") or "")
+            out.append(pad_segments([Seg("  ", "dim"), Seg(f"{etype:<16}", "plugin"), Seg(detail[:max(8, inner_w - 20)], "dim")], inner_w))
+    return out
+
+
+def _alldata_box(title: str, lines: list[list[Seg]], width: int, height: int, tone: str,
+                 badge: str = "") -> list[list[Seg]]:
+    return make_box(title, lines[:max(0, height - 2)], width, height, focused=False, badge=badge, tone=tone)
+
+
+def _build_alldata_body_wide(demo: DemoState, alldata: dict | None, width: int) -> list[list[Seg]]:
+    host_w = max(48, width * 26 // 100)
+    adb_w = max(24, width * 12 // 100)
+    phone_w = width - host_w - adb_w
+    agent_w = width // 2
+    plugin_w = width - agent_w
+    detail_w = width * 58 // 100
+    events_w = width - detail_w
+    top_h, mid_h, bot_h = 20, 25, 22
+
+    top = []
+    host_lines = _alldata_host_lines(alldata, host_w - 2)
+    adb_lines = _alldata_adb_lines(demo, alldata, adb_w - 2)
+    phone_lines = _alldata_phone_lines(alldata, phone_w - 2)
+    host_box = _alldata_box(f" {I_TERM} iMac — HOST", host_lines, host_w, top_h, "control")
+    adb_box = _alldata_box(f" {I_PHONE} ADB", adb_lines, adb_w, top_h, "control")
+    phone_box = _alldata_box(f" {I_CHIP} PHONE — system telemetry via ADB", phone_lines, phone_w, top_h, "agent")
+    for y in range(top_h):
+        top.append(pad_segments(host_box[y] + adb_box[y] + phone_box[y], width))
+
+    mid = []
+    agent_box = _alldata_box(f" {I_CHIP} HECKLER-AGENT — telemetry", _alldata_agent_lines(demo, alldata, agent_w - 2), agent_w, mid_h, "agent")
+    plugin_box = _alldata_box(f" {I_HEART} HECKLER-PLUGIN — music app telemetry", _alldata_plugin_lines(demo, alldata, plugin_w - 2), plugin_w, mid_h, "plugin")
+    for y in range(mid_h):
+        mid.append(pad_segments(agent_box[y] + plugin_box[y], width))
+
+    bot = []
+    detail_box = _alldata_box(f" {I_COGS} PHONE — processes", _alldata_phone_detail_lines(alldata, detail_w - 2), detail_w, bot_h, "agent")
+    events_box = _alldata_box(f" {I_HAND} EVENTS — cutouts · gaps · plugin", _alldata_events_lines(demo, alldata, events_w - 2), events_w, bot_h, "events")
+    for y in range(bot_h):
+        bot.append(pad_segments(detail_box[y] + events_box[y], width))
+    return top + mid + bot
+
+
+def _build_alldata_body_narrow(demo: DemoState, alldata: dict | None, width: int) -> list[list[Seg]]:
+    inner_w = width - 2
+    panels: list[tuple[str, str, list[list[Seg]]]] = [
+        (f" {I_TERM} iMac — HOST", "control", _alldata_host_lines(alldata, inner_w)),
+        (f" {I_PHONE} ADB", "control", _alldata_adb_lines(demo, alldata, inner_w)),
+        (f" {I_CHIP} PHONE — system telemetry via ADB", "agent", _alldata_phone_lines(alldata, inner_w)),
+        (f" {I_CHIP} HECKLER-AGENT — telemetry", "agent", _alldata_agent_lines(demo, alldata, inner_w)),
+        (f" {I_HEART} HECKLER-PLUGIN — music app telemetry", "plugin", _alldata_plugin_lines(demo, alldata, inner_w)),
+        (f" {I_COGS} PHONE — processes", "agent", _alldata_phone_detail_lines(alldata, inner_w)),
+        (f" {I_HAND} EVENTS — cutouts · gaps · plugin", "events", _alldata_events_lines(demo, alldata, inner_w)),
+    ]
+    body: list[list[Seg]] = []
+    for title, tone, lines in panels:
+        body.extend(_alldata_box(title, lines, width, max(5, len(lines) + 2), tone))
+    return body
+
+
+def build_alldata_content(demo: DemoState, alldata: dict | None, inner_w: int) -> list[list[Seg]]:
+    """Legacy flat content helper retained for callers/tests; ALL DATA mode now uses compact panels."""
+    return _alldata_host_lines(alldata, inner_w) + _alldata_adb_lines(demo, alldata, inner_w) + \
+        _alldata_phone_lines(alldata, inner_w) + _alldata_agent_lines(demo, alldata, inner_w) + \
+        _alldata_plugin_lines(demo, alldata, inner_w) + _alldata_phone_detail_lines(alldata, inner_w) + \
+        _alldata_events_lines(demo, alldata, inner_w)
+
+
+def _build_alldata_header(demo: DemoState, alldata: dict | None, width: int, message: str,
+                          page_info: str = "") -> list[list[Seg]]:
+    demo_badge = "LIVE AGENT DATA" if demo.is_live else "DEMO DATA — FICTITIOUS"
+    left = f" {I_TERM} heckler-tui {TUI_VERSION}"
+    mid = f"  ·  {I_WARN} ALL DATA / DIAGNOSTIC SNAPSHOT  ·  {demo_badge}  ·  {I_COGS} {demo.agent}"
+    right = f"  ·  {I_CHIP} {demo.device}"
+    row1 = pad_segments([Seg((left + mid + right)[:width], "bar")], width, "bar")
+
+    state = "AUTO" if demo.running else ("FINISHED" if demo.finished else "IDLE")
+    if demo.running:
+        phase = demo.phase_title
+        timing = f"dwell {min(demo.step_elapsed, demo.step.hold):.0f}/{demo.step.hold:.0f} s"
+    elif demo.is_live:
+        phase = "monitor — no active run"
+        timing = ("last: " + demo.finish_reason) if (demo.finished and demo.finish_reason) else "idle"
+    else:
+        phase = "session complete" if demo.finished else "demo"
+        timing = demo.finish_reason or "stopped"
+    parts = [
+        ("", "default"),
+        (f"{I_CHART} ALL DATA", "title"),
+        ("  │  ", "line"),
+        (f"{I_PLAY} {state}", "good" if demo.running else "warn"),
+        ("  run ", "dim"), (demo.run_id, "default"),
+        ("  │  ", "line"), (phase, "title"),
+        ("  │  ", "line"), (timing, "default"),
+        ("  │  elapsed ", "dim"), (fmt_time(demo.elapsed), "default"),
+        (" / ", "dim"), (fmt_time(demo.budget_s), "default"),
+        ("  │  cutouts ", "dim"), (str(len(demo.active_events)), "events"),
+        ("  │  gaps ", "dim"), (str(len(demo.gaps)), "capture" if demo.gaps else "dim"),
+        ("  │  ", "line"),
+        (f"{I_VOL} capture ", "dim"),
+        ("ON" if demo.capture_ok else "OFF", "capture" if demo.capture_ok else "dim"),
+        ("  │  ", "line"), (demo.safety_label, "good" if demo.safety_ok else "bad"),
+        ("  │  ", "line"),
+        ("\\ / Esc back · ↑↓ PgUp/PgDn scroll · Home/End · r refresh", "dim"),
+    ]
+    row2 = pad_segments([Seg(t, s) for t, s in parts], width)
+
+    ts = alldata.get("ts") if isinstance(alldata, dict) else None
+    if isinstance(ts, (int, float)):
+        age = max(0.0, time.time() - ts)
+        data_txt = f"collected {time.strftime('%H:%M:%S', time.localtime(ts))} · age {age:.1f} s"
+        fresh_style = "good" if age <= 8.0 else "warn"
+    else:
+        data_txt = "collecting host/adb/phone data …"
+        fresh_style = "warn"
+    v3: list[Seg] = [Seg(" ", "default"),
+                     Seg(f"{I_CLOCK} {data_txt}", fresh_style),
+                     Seg("  │  ", "line")]
+    if isinstance(alldata, dict):
+        v3 += [Seg("host ", "dim"), Seg(str(alldata.get("host_target") or "local"), "agent"),
+               Seg("  ·  adb ", "dim"), Seg(str(alldata.get("backend") or "?"), "dim"),
+               Seg("  │  ", "line")]
+    if page_info:
+        v3 += [Seg(page_info[:40], "accent"), Seg("  │  ", "line")]
+    if message:
+        v3 += [Seg(message[:max(12, width - 74)], "warn")]
+    else:
+        v3 += [Seg("read-only diagnostics · refresh 3 s while open", "dim")]
+    row3 = pad_segments(v3, width)
+    return [row1, row2, row3]
+
+
+def compose_alldata_frame(demo: DemoState, alldata: dict | None, width: int, height: int, *,
+                          scroll: int = 0, message: str = "") -> tuple[list[list[Seg]], int]:
+    if width < MIN_W or height < MIN_H:
+        msg = f"terminal too small — resize to at least {MIN_W} x {MIN_H} (current {width} x {height})"
+        return [[Seg(msg, "warn")]], 0
+    if width >= 190:
+        body_all = _build_alldata_body_wide(demo, alldata, width)
+    else:
+        body_all = _build_alldata_body_narrow(demo, alldata, width)
+    avail_h = max(1, height - 3)
+    max_scroll = max(0, len(body_all) - avail_h)
+    sc = max(0, min(scroll, max_scroll))
+    page_info = f"rows {sc + 1}-{min(len(body_all), sc + avail_h)}/{len(body_all)}" if max_scroll > 0 else ""
+    header = _build_alldata_header(demo, alldata, width, message, page_info)
+    visible = body_all[sc:sc + avail_h]
+    while len(visible) < avail_h:
+        visible.append([Seg("", "default")])
+    body = [pad_segments(r, width) for r in visible]
+    return header + body, max_scroll
+
+
+# ---------------------------------------------------------------------------
 # curses front end
 # ---------------------------------------------------------------------------
 
@@ -3602,6 +5328,7 @@ HELP_SECTIONS = [
         ("2", "live monitor mode only: toggle full memory load 100% (disabled for tests and stays off afterwards)"),
         ("p", "live mode only: toggle PROBE view (plugin telemetry / preflight status)"),
         ("preflight / check", "command line: run the plugin preflight check without starting"),
+        ("trace on|off", "command line: opt-in Perfetto trace (sched + audio) during the next run"),
         ("s  s", "stop the run (second press within 2 s confirms)"),
         ("r", "restart the demo after it has finished"),
         ("p", "pause / resume the demo simulation"),
@@ -3614,6 +5341,7 @@ HELP_SECTIONS = [
         ("↑ / ↓", "scroll the focused pane by one line"),
         ("pgup/pgdn", "scroll the focused pane by one page"),
         ("g / G", "jump to top / follow end (status pane)"),
+        ("\\", "ALL DATA mode: all host (iMac), adb, phone system and full agent/plugin telemetry; \\ or Esc returns, arrows/PgUp/PgDn scroll, r refresh"),
         ("q  q", "detach TUI while a run is active (agent keeps running)"),
         ("?", "toggle this key reference"),
     ]),
@@ -3774,6 +5502,9 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
 
         poller: LivePoller | None = None
         audio_poller: AudioAppPoller | None = None
+        data_poller: AllDataPoller | None = None
+        alldata_cache: dict | None = None
+        alldata_version = 0
         applied_version = 0
         prev_run_active = False
         next_agent_relaunch_at = 0.0
@@ -3806,10 +5537,15 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
             audio_poller = AudioAppPoller(backend)
             audio_poller.start()
             app = AppState(state, backend=backend)
+            os_poller = OsCounterPoller(backend, lambda: bool(app.demo.running))
+            os_poller.start()
             app.auto_args = auto_args or []
             app.auto_profile = auto_profile or {}
             app.configure_churn(backend, churn_config or {})
             state.auto_need_s = app._estimate_auto_seconds()
+            data_poller = AllDataPoller(backend)
+            data_poller.start()
+            app.alldata_poller = data_poller
         else:
             app = AppState(demo)
         if start_key_test:
@@ -3863,6 +5599,7 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
                 run_now = bool(app.demo.running)
                 app.sync_churn(run_now, str(getattr(app.demo, "phase_kind", "") or ""), prev_run_active)
                 app.sync_capture(run_now, prev_run_active)
+                app.sync_perfetto(run_now, prev_run_active)
                 app.sync_keep_awake(app.keep_awake_wanted())
                 prev_run_active = run_now
                 if app.demo.running:
@@ -3874,21 +5611,36 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
                 app.demo.capture_option = bool(app.capture_monitor or app.capture_run_override)
             if not app.frozen and not app.demo.is_live:
                 app.demo.advance(dt)
+            if data_poller is not None and app.data_mode:
+                dver, dnew = data_poller.pop_update(alldata_version)
+                if dver != alldata_version:
+                    alldata_version = dver
+                    if dnew is not None:
+                        alldata_cache = dnew
 
             height, width = stdscr.getmaxyx()
             app.view_w, app.view_h = width, height
             if width >= MIN_W and height >= MIN_H:
-                display_demo = app.frozen_snapshot if (app.frozen and app.frozen_snapshot) else app.demo
-                frame = compose_frame(
-                    display_demo, width, height,
-                    focus=app.focus, log_follow=app.log_follow, log_scroll=app.log_scroll,
-                    center_scroll=app.center_scroll,
-                    events_follow=app.events_follow, events_scroll=app.events_scroll,
-                    command_mode=app.command_mode, command_text=app.command_text,
-                    message=app.message, frozen=app.frozen,
-                    stop_armed=(now - app.stop_armed_at < 2.0) if app.stop_armed_at else False,
-                    history=app.history, probe_view=app.probe_view,
-                )
+                if getattr(app, "data_mode", False):
+                    frame, max_scroll = compose_alldata_frame(
+                        app.demo, alldata_cache, width, height,
+                        scroll=app.data_scroll, message=app.message,
+                    )
+                    app.data_max_scroll = max_scroll
+                    if app.data_scroll > max_scroll:
+                        app.data_scroll = max_scroll
+                else:
+                    display_demo = app.frozen_snapshot if (app.frozen and app.frozen_snapshot) else app.demo
+                    frame = compose_frame(
+                        display_demo, width, height,
+                        focus=app.focus, log_follow=app.log_follow, log_scroll=app.log_scroll,
+                        center_scroll=app.center_scroll,
+                        events_follow=app.events_follow, events_scroll=app.events_scroll,
+                        command_mode=app.command_mode, command_text=app.command_text,
+                        message=app.message, frozen=app.frozen,
+                        stop_armed=(now - app.stop_armed_at < 2.0) if app.stop_armed_at else False,
+                        history=app.history, probe_view=app.probe_view,
+                    )
                 stdscr.erase()
                 for y, row in enumerate(frame):
                     if y >= height:
@@ -3928,6 +5680,8 @@ def run_curses(demo: DemoState, start_key_test: bool = False,
             poller.stop()
         if audio_poller is not None:
             audio_poller.stop()
+        if data_poller is not None:
+            data_poller.stop()
         if backend is not None:
             churn_was_active = app.churn_worker is not None and app.churn_worker.active
             if app.churn_worker is not None and app.churn_worker.active:
@@ -3963,6 +5717,13 @@ class AppState:
         self._cmd_results: list[tuple[str, str]] = []
         self.auto_args: list[str] = []
         self.auto_profile: dict = {}
+        self.content_kind: str = "music"
+        self.content_label: str = ""
+        self.perfetto_enabled: bool = False
+        self.perfetto_pid: str = ""
+        self.perfetto_trace: str = ""
+        self.perfetto_run_id: str = ""
+        self.perfetto_result: str = ""
         self.churn_config: dict = {}
         self.churn_monitor: bool = False          # c toggle: churn active in monitor mode
         self.user_agent_disabled: bool = False    # e toggle: user explicitly disabled heckler-agent
@@ -3995,6 +5756,10 @@ class AppState:
         self.suppressed_repeats = 0
         self.key_test_active = False
         self.key_test_times: list[float] = []
+        self.data_mode = False
+        self.data_scroll = 0
+        self.data_max_scroll = 0
+        self.alldata_poller: AllDataPoller | None = None
         self.history: list[str] = []
         self._hist_pos = 0
         self.view_w = 200
@@ -4376,11 +6141,13 @@ class AppState:
             fresh = 0.0 <= age <= 3.0
             play_ready = fresh and int(m.get("playReady", 0) or 0) == 1
         if playing and pkg:
-            if pkg == plugin_pkg and fresh:
-                return "plugin"
+            if pkg == plugin_pkg:
+                return "plugin" if fresh else "plugin_stale"
             return "pluginless"
         if play_ready:
             return "plugin"
+        if pkg == plugin_pkg and not fresh:
+            return "plugin_stale"
         if bool(getattr(d, "audio_music_active", False)):
             return "pluginless"
         return "none"
@@ -4470,8 +6237,12 @@ class AppState:
         """Ask the plugin app to prepare for a test (async; result arrives via pop_results)."""
         if not self.live or self.backend is None:
             return "not connected"
-        if self.audio_mode() == "pluginless":
+        mode = self.audio_mode()
+        if mode == "pluginless":
             return "skipped — active audio app has no plugin"
+        # audio_mode none/plugin_stale is allowed here: the plugin receiver itself refuses
+        # to start a dead playback service (no FGS crash) but can still resume a live, paused
+        # playback service.
         backend = self.backend
         pkg = getattr(backend, "plugin_package", "dev.stefan.nocturne")
 
@@ -4486,11 +6257,159 @@ class AppState:
         threading.Thread(target=work, name="heckler-tui-plugin-cmd", daemon=True).start()
         return "sent"
 
+    def _ensure_tone_file(self) -> str:
+        """Generate the 440 Hz test tone WAV on the host and push it to the phone."""
+        if not self.live or self.backend is None:
+            raise RuntimeError("not connected")
+        data = build_tone_wav()
+        self.backend.push_bytes(data, TONE_REMOTE)
+        try:
+            self.backend.shell(["am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+                                "-d", "file://" + TONE_REMOTE], timeout=5.0)
+        except Exception:
+            pass
+        return TONE_REMOTE
+
+    def _tone_media_uri(self) -> str:
+        """Resolve the pushed tone WAV's MediaStore content URI (for generic VIEW intents)."""
+        if self.backend is None:
+            return ""
+        name = os.path.basename(TONE_REMOTE)
+        try:
+            out = self.backend.shell(
+                ["content", "query", "--uri", "content://media/external/audio/media",
+                 "--projection", "_id", "--where", f"_display_name='{name}'"], timeout=8.0)
+        except Exception:
+            return ""
+        m = re.search(r"_id=(\d+)", out or "")
+        return f"content://media/external/audio/media/{m.group(1)}" if m else ""
+
+    def _start_tone_playback(self) -> str:
+        """Start the tone in the active audio app: plugin tone command or generic VIEW intent."""
+        backend = self.backend
+        if backend is None:
+            return ""
+        pkg = str(getattr(self.demo, "active_audio_pkg", "") or "").strip()
+        if not pkg:
+            return "no active audio app detected — tone file ready on phone"
+        plugin_pkg = getattr(backend, "plugin_package", "dev.stefan.nocturne") or "dev.stefan.nocturne"
+        if pkg == plugin_pkg:
+            try:
+                res = backend.plugin_control("tone", extras={"path": TONE_REMOTE})
+            except Exception as e:
+                res = f"error: {e}"
+            return f"{pkg} plugin → {res}"
+        uri = self._tone_media_uri()
+        if not uri:
+            return f"{pkg}: tone file not in MediaStore yet — open/scan it in the app"
+        try:
+            out = backend.shell(
+                ["am", "start", "-a", "android.intent.action.VIEW", "-d", uri,
+                 "-t", "audio/x-wav", "--grant-read-uri-permission", pkg], timeout=8.0)
+        except Exception as e:
+            return f"{pkg}: tone launch failed: {e}"
+        bad = "Error" in out or "Exception" in out or "does not exist" in out
+        if bad:
+            return f"{pkg}: tone launch failed: {' '.join(out.split())[:90]}"
+        return f"{pkg}: tone play requested"
+
+    def _run_context_args(self) -> list[str]:
+        """Extras describing the tested app + content so reports are comparable across runs."""
+        demo = self.demo
+        pkg = str(getattr(demo, "active_audio_pkg", "") or "").strip()
+        title = str(getattr(demo, "active_audio_title", "") or "").strip()
+        artist = str(getattr(demo, "active_audio_artist", "") or "").strip()
+        src = str(getattr(demo, "active_audio_source", "") or "").strip()
+        auto_content = (title + (f" — {artist}" if title and artist else "")) if title else ""
+        kind = getattr(self, "content_kind", "music") or "music"
+        clabel = getattr(self, "content_label", "") or auto_content
+        args = ["--es", "operator", "tui"]
+        if pkg:
+            args += ["--es", "target_app", pkg]
+            args += ["--es", "target_label", title or pkg]
+        if kind:
+            args += ["--es", "content_kind", kind]
+        if clabel:
+            args += ["--es", "content_label", clabel]
+        if src:
+            args += ["--es", "content_source", src]
+        if getattr(self, "perfetto_enabled", False):
+            args += ["--es", "perfetto_trace", "perfetto.pftrace"]
+        return args
+
+    def _perfetto_start_async(self) -> None:
+        """Start an opt-in background Perfetto trace (sched + audio) on the phone."""
+        if not self.live or self.backend is None:
+            return
+        backend = self.backend
+        remote = f"{PERFETTO_TRACE_DIR}/heckler-{int(time.time())}.pftrace"
+        self.perfetto_trace = remote
+        self.perfetto_pid = ""
+        self.perfetto_result = ""
+
+        def work() -> None:
+            try:
+                backend.push_bytes(PERFETTO_CONFIG.encode("utf-8"), PERFETTO_CFG_REMOTE)
+                out = backend.shell(
+                    ["sh", "-c",
+                     f"cat {shlex.quote(PERFETTO_CFG_REMOTE)} | perfetto -c - --txt -o {shlex.quote(remote)} -d 2>&1 | tail -n 1"],
+                    timeout=10.0)
+                m = re.search(r"(\d+)\s*$", out or "")
+                if m:
+                    self.perfetto_pid = m.group(1)
+                else:
+                    self.perfetto_result = "perfetto start failed: " + " ".join((out or "").split())[:80]
+            except Exception as e:
+                self.perfetto_result = f"perfetto start failed: {e}"
+
+        threading.Thread(target=work, name="heckler-tui-perfetto-start", daemon=True).start()
+
+    def _perfetto_finish_async(self, run_id: str) -> None:
+        """Stop the background trace gracefully and move it into the run directory."""
+        backend = self.backend
+        if backend is None:
+            return
+        pid = self.perfetto_pid
+        remote = self.perfetto_trace
+        if not remote:
+            return
+        dest_dir = f"/sdcard/Android/data/dev.stefan.heckler/files/runs/{run_id}"
+        dest = dest_dir + "/perfetto.pftrace"
+
+        def work() -> None:
+            try:
+                stop = f"kill -INT {pid} 2>/dev/null" if pid else "true"
+                cmd = (f"{stop}; sleep 2; if [ -f {shlex.quote(remote)} ]; then "
+                       f"mkdir -p {shlex.quote(dest_dir)} && mv {shlex.quote(remote)} {shlex.quote(dest)} "
+                       f"&& chmod 644 {shlex.quote(dest)} && ls -l {shlex.quote(dest)}; else echo missing; fi")
+                out = backend.shell(["sh", "-c", cmd], timeout=12.0)
+                self.perfetto_result = " ".join((out or "").split())[:100]
+            except Exception as e:
+                self.perfetto_result = f"perfetto finish failed: {e}"
+            finally:
+                self.perfetto_pid = ""
+                self.perfetto_trace = ""
+
+        threading.Thread(target=work, name="heckler-tui-perfetto-finish", daemon=True).start()
+
+    def sync_perfetto(self, run_now: bool, prev_run_active: bool) -> None:
+        """Drive the optional Perfetto trace from run start/stop transitions."""
+        if not self.live or self.backend is None:
+            return
+        if run_now and not prev_run_active and self.perfetto_enabled:
+            self.perfetto_run_id = str(getattr(self.demo, "run_id", "") or "")
+            self._perfetto_start_async()
+        elif not run_now and prev_run_active and (self.perfetto_trace or self.perfetto_pid):
+            rid = self.perfetto_run_id or str(getattr(self.demo, "run_id", "") or "")
+            self._perfetto_finish_async(rid)
+
     def _agent_start(self, cmd: str, with_capture: bool = True) -> str:
         if not self.live or self.backend is None:
             return "not connected"
         backend = self.backend
-        extra = getattr(self, "auto_args", []) if cmd == "start_auto" else None
+        extra = list(getattr(self, "auto_args", []) or []) if cmd == "start_auto" else []
+        if cmd in ("start_auto", "start_manual"):
+            extra = extra + self._run_context_args()
         had_monitor_load = bool(getattr(self.demo, "monitor_cpu", False) or getattr(self.demo, "monitor_mem", False))
         if cmd in ("start_auto", "start_manual"):
             self.user_agent_disabled = False
@@ -4562,6 +6481,8 @@ class AppState:
         if self.command_mode:
             self._handle_command_key(ch)
             return False
+        if self.data_mode:
+            return self._handle_data_mode_key(ch, now)
 
         if ch in (ord(" "),):
             prev = self.last_space_at
@@ -4682,7 +6603,7 @@ class AppState:
                         self.set_msg(f"preflight OK{' (plugin-less)' if self.audio_mode() == 'pluginless' else ''} · start_manual → {r}")
             else:
                 self.set_msg("start_manual is only available in live mode")
-        elif ch == ord("b"):
+        elif ch in (ord("b"), ord("B")):
             if self.live:
                 if self.demo.running:
                     self.set_msg("run is active — plugin prepare skipped")
@@ -4742,6 +6663,8 @@ class AppState:
         elif ch in (ord(":"), ord("/")):
             self.command_mode = True
             self.command_text = ""
+        elif ch == ord("\\"):
+            self._toggle_data_mode(True)
         elif ch == ord("\t"):
             self._cycle_focus(forward=True)
         elif ch == ord("?"):
@@ -4777,6 +6700,54 @@ class AppState:
         elif ch in (curses.KEY_UP, curses.KEY_DOWN, curses.KEY_PPAGE, curses.KEY_NPAGE,
                     curses.KEY_HOME, curses.KEY_END, ord("g"), ord("G")):
             self._handle_scroll(ch)
+        return False
+
+    def _toggle_data_mode(self, on: bool) -> None:
+        self.data_mode = bool(on)
+        if self.data_mode:
+            self.data_scroll = 0
+            self.data_max_scroll = 0
+            if self.alldata_poller is not None:
+                self.alldata_poller.set_enabled(True)
+                self.alldata_poller.force_refresh()
+            self.set_msg("ALL DATA mode — host · adb · phone · agent · plugin  (\\ or Esc returns)")
+        else:
+            if self.alldata_poller is not None:
+                self.alldata_poller.set_enabled(False)
+            self.set_msg("dashboard")
+
+    def _handle_data_mode_key(self, ch: int, now: float) -> bool:
+        if ch in (ord("\\"), 27):
+            self._toggle_data_mode(False)
+            return False
+        if ch == ord("r"):
+            if self.alldata_poller is not None:
+                self.alldata_poller.force_refresh()
+                self.set_msg("refreshing all data …")
+            else:
+                self.set_msg("ALL DATA mode: host/adb/phone collection needs live mode")
+            return False
+        if ch == ord("?"):
+            self.show_help = True
+            return False
+        page = max(5, self.view_h - 8)
+        max_scroll = max(0, getattr(self, "data_max_scroll", 0))
+        if ch == curses.KEY_UP:
+            self.data_scroll = max(0, self.data_scroll - 1)
+        elif ch == curses.KEY_DOWN:
+            self.data_scroll = min(max_scroll, self.data_scroll + 1)
+        elif ch == curses.KEY_PPAGE:
+            self.data_scroll = max(0, self.data_scroll - page)
+        elif ch == curses.KEY_NPAGE:
+            self.data_scroll = min(max_scroll, self.data_scroll + page)
+        elif ch in (curses.KEY_HOME, ord("g")):
+            self.data_scroll = 0
+        elif ch in (curses.KEY_END, ord("G")):
+            self.data_scroll = max_scroll
+        elif ch == ord("q"):
+            self.set_msg("ALL DATA mode — press \\ or Esc to return to the dashboard")
+        else:
+            self.set_msg("ALL DATA mode — \\ or Esc back · ↑↓ PgUp/PgDn Home/End scroll · r refresh")
         return False
 
     def _cycle_focus(self, forward: bool = True) -> None:
@@ -4927,6 +6898,46 @@ class AppState:
                         return
                 self.run_churn_override = None
                 self.set_msg(f"start_manual{' (plugin-less)' if self.audio_mode() == 'pluginless' else ''} → {self._agent_start('start_manual')}")
+                return
+            if cmd in ("content", "track"):
+                toks = arg.split(maxsplit=1)
+                kind = toks[0].lower() if toks else ""
+                label = toks[1].strip() if len(toks) > 1 else ""
+                if kind in ("music", "tone", "other", "unknown"):
+                    self.content_kind = kind
+                    self.content_label = label
+                    auto_now = ""
+                    if kind == "tone":
+                        try:
+                            remote = self._ensure_tone_file()
+                            if not label:
+                                label = (f"{TONE_FREQ_HZ:.0f} Hz sine test tone, "
+                                         f"{TONE_SECONDS:.0f} s loop ({remote})")
+                            self.content_label = label
+                            res = self._start_tone_playback()
+                            self.set_msg(f"content = tone · {label} — {res or 'play it looped in the target app'}")
+                        except Exception as e:
+                            self.set_msg(f"tone file failed: {e}")
+                        return
+                    if not label:
+                        t = str(getattr(demo, "active_audio_title", "") or "").strip()
+                        a = str(getattr(demo, "active_audio_artist", "") or "").strip()
+                        if t:
+                            auto_now = t + (f" — {a}" if a else "")
+                    self.set_msg(f"content = {kind} · {label or auto_now or '(label auto from now playing)'}")
+                else:
+                    self.set_msg("usage: content music|tone|other|unknown [label] (empty label = auto from now playing)")
+                return
+            if cmd in ("trace", "perfetto"):
+                a = arg.strip().lower()
+                if a in ("on", "off"):
+                    self.perfetto_enabled = (a == "on")
+                elif a not in ("", "status"):
+                    self.set_msg("usage: trace on|off|status")
+                    return
+                state_txt = "on (sched + audio, moved into run dir after the run)" if self.perfetto_enabled else "off"
+                extra = f" · last: {self.perfetto_result}" if self.perfetto_result else ""
+                self.set_msg(f"perfetto trace {state_txt}{extra}")
                 return
             if cmd in ("preflight", "check"):
                 err = self._preflight_error(self._estimate_auto_seconds())

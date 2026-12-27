@@ -20,6 +20,12 @@ class ProbeReceiver : BroadcastReceiver() {
         if (intent.action != ACTION_PROBE) return
         val source = intent.getStringExtra("source") ?: "plugin"
         val payload = intent.getStringExtra("payload")
-        setResultData(ProbeStore.ingest(source, payload))
+        val result = ProbeStore.ingest(source, payload)
+        // Probe packets are sent with a normal (non-ordered) sendBroadcast; returning a result
+        // there throws on Android 14, so only report it back when the broadcast is ordered.
+        try {
+            if (isOrderedBroadcast) setResultData(result)
+        } catch (_: Exception) {
+        }
     }
 }

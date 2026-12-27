@@ -333,3 +333,24 @@ Three components, all part of the heckler package:
 `heckler_tui.py` keeps the data model (`DemoState`), the pure frame renderer
 (`compose_frame`) and the curses front end separate, so the demo state can be
 replaced by a live ADB/socket backend without touching the layout.
+
+## Phase 2 additions (TUI 2.9.5 / heckler-agent 1.5.1)
+
+- `content music|tone|other|unknown [label]` — records what was playing as run context. `content tone`
+  generates a loop-seamless 440 Hz WAV (`/sdcard/Music/heckler-440hz-tone.wav`), pushes it via adb,
+  and starts it in the active player: through the Nocturne heckler-plugin (`cmd tone`) or a generic
+  `ACTION_VIEW` intent on the MediaStore URI (e.g. AIMP). Manual fallback stays possible.
+- OS counters — during a live run the TUI samples `dumpsys` every 2.5 s (`audio_flinger` underrun
+  counters, Bluetooth state/name, `media_session` app/state/title, `dumpsys audio` focus holder and
+  started playback configs) and pushes `os_sample` to the agent. Stored in `os_counters.jsonl` and
+  summarised in the report (`osCounters`). If the media title changes mid-run, the report and
+  `compare_runs.py` flag the run (`contentChanged`) as not comparable.
+- Perfetto (opt-in) — command `trace on` before starting a run; the TUI starts a background
+  Perfetto trace (sched + audio/binder atrace categories, 8 MB buffer, 240 s cap), stops it
+  gracefully when the run ends and moves it to `runs/<id>/perfetto.pftrace`. The report lists it in
+  `runContext.perfettoTrace` / `files.perfettoTrace`.
+- Cross-run comparison — `compare_runs.py` (installed as `heckler-compare`) groups `report.json`
+  files by protocol fingerprint (`summary.protocolId`) and prints gap metrics, taps, flinger
+  underrun delta, plugin availability, verdict and threshold per run, plus per-app means.
+  `heckler-compare --adb --serial <serial>` reads runs directly from the phone;
+  `--dir <folder>` reads local pull copies; `--json` for machine-readable rows.

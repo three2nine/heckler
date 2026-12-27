@@ -47,7 +47,14 @@ class StorageStressModule : StressModule {
         this.level = level.coerceIn(0f, 100f)
         if (this.level > 0.5f && thread == null) {
             workerRunning = true
-            val t = Thread(::loop, "heckler-storage")
+            val t = Thread({
+                try {
+                    loop()
+                } finally {
+                    if (thread === Thread.currentThread()) thread = null
+                    workerRunning = false
+                }
+            }, "heckler-storage")
             t.isDaemon = true
             t.start()
             thread = t

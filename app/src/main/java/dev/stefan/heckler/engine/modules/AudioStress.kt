@@ -40,7 +40,14 @@ class AudioStressModule : StressModule {
         this.level = level.coerceIn(0f, 100f)
         if (this.level > 0.5f && thread == null) {
             workerRunning = true
-            val t = Thread(::loop, "heckler-audio")
+            val t = Thread({
+                try {
+                    loop()
+                } finally {
+                    if (thread === Thread.currentThread()) thread = null
+                    workerRunning = false
+                }
+            }, "heckler-audio")
             t.isDaemon = true
             t.start()
             thread = t
@@ -96,6 +103,7 @@ class AudioStressModule : StressModule {
         val incB = 2.0 * PI * 330.0 / 48000.0
         var noise = 0x1234567L
         var playing = false
+        var playingB = false
         var focusHeld = false
         var lastFocusAt = 0L
         var focusActiveSince = 0L
@@ -112,6 +120,7 @@ class AudioStressModule : StressModule {
                     if (playing) {
                         runCatching { trackA.pause(); trackB?.pause() }
                         playing = false
+                        playingB = false
                     }
                     if (focusHeld) {
                         runCatching { am.abandonAudioFocusRequest(focusRequest) }
@@ -137,7 +146,14 @@ class AudioStressModule : StressModule {
                 runCatching { trackA.write(bufA, 0, frames) }
                 val secondOn = lvl > 60f && trackB != null
                 if (secondOn) {
+                    if (!playingB) {
+                        runCatching { trackB!!.play() }
+                        playingB = true
+                    }
                     runCatching { trackB!!.write(bufB, 0, frames) }
+                } else if (playingB) {
+                    runCatching { trackB?.pause() }
+                    playingB = false
                 }
                 statusText = if (secondOn) "2 tracks · 48 kHz mono" else "1 track · 48 kHz mono"
                 if (focusChurn) {

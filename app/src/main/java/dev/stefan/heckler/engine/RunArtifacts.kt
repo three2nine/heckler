@@ -1,6 +1,7 @@
 package dev.stefan.heckler.engine
 
 import org.json.JSONArray
+import org.json.JSONObject
 
 data class ViolationRecord(val tMs: Long, val reason: String)
 
@@ -19,9 +20,14 @@ data class RunArtifacts(
     val listening: ListeningConfig,
     val effectiveButtonMode: String,
     val reduceEffects: Boolean,
+    val networkUrls: String,
     val captureState: String,
     val thresholds: List<StressorThreshold>,
     val conclusion: Conclusion?,
+    val gapAnalysis: GapAnalysis = GapAnalysis(),
+    val pluginTelemetry: JSONObject = JSONObject(),
+    val runContext: JSONObject = JSONObject(),
+    val osCounters: JSONObject = JSONObject(),
     val combos: JSONArray,
     val combosSkippedReason: String,
     val events: List<EventRecord>,

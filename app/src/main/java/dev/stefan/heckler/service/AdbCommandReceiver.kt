@@ -75,6 +75,7 @@ class AdbCommandReceiver : BroadcastReceiver() {
                     intent.getStringExtra("type") ?: "marker",
                     intent.getStringExtra("detail") ?: ""
                 )
+                "os_sample" -> Engine.recordOsSample(intent.getStringExtra("payload") ?: "")
                 "undo" -> Engine.undoLastTapWithReason()
                 "delete_last", "undo_event", "delete_event" -> Engine.deleteLastEvent()
                 "capture_stop" -> {
@@ -93,7 +94,7 @@ class AdbCommandReceiver : BroadcastReceiver() {
                     Control.setKeepAwake(ctx, false)
                     "keep awake off"
                 }
-                else -> "unknown cmd '$cmd'. supported: ping, state, snapshot, report, events, thresholds, telemetry, start_manual, start_auto, stop, tap, undo, delete_last, audio_stop, audio_continue, marker, capture_stop, keep_awake_on, keep_awake_off, monitor_cpu_on, monitor_cpu_off, monitor_mem_on, monitor_mem_off"
+                else -> "unknown cmd '$cmd'. supported: ping, state, snapshot, report, events, thresholds, telemetry, start_manual, start_auto, stop, tap, undo, delete_last, audio_stop, audio_continue, marker, os_sample, capture_stop, keep_awake_on, keep_awake_off, monitor_cpu_on, monitor_cpu_off, monitor_mem_on, monitor_mem_off"
             }
         } catch (t: Throwable) {
             "error: ${t.javaClass.simpleName}: ${t.message}"

@@ -116,6 +116,7 @@ class AutoController(val cfg: AutoConfig) {
     private var current: AutoStep? = null
     private var currentStart = 0L
     private var currentEnd = 0L
+    private var currentTapped = false
 
     var finished: Boolean = false
         private set
@@ -284,18 +285,14 @@ class AutoController(val cfg: AutoConfig) {
             }
             StepKind.SHAM -> {
                 val st = cur.stressor?.let { states[it] }
-                if (st != null) {
-                    st.shamTaps++
-                    st.log.add(TrialLog(0f, 0, "sham", true, sham = true))
-                }
+                if (st != null) st.shamTaps++
+                // the single log entry is written when the control step ends (hit = tapped)
+                currentTapped = true
                 lastAttribution = "control check (no stress applied) — false-positive tap, not attributed"
                 return TickResult.None
             }
             StepKind.RECOVERY -> {
-                val st = cur.stressor?.let { states[it] }
-                if (st != null) {
-                    st.log.add(TrialLog(cur.level, 0, "recovery", true))
-                }
+                currentTapped = true
                 lastAttribution = if (cur.stressor != null && cur.level > 0f)
                     "${Stressors.display(cur.stressor)} recovery hold at ${cleanNumber(cur.level)}% — cutout during recovery, logged and not counted as a trial"
                 else "recovery at 0% — tap logged"
@@ -352,6 +349,7 @@ class AutoController(val cfg: AutoConfig) {
         val current: AutoStep?,
         val currentStart: Long,
         val currentEnd: Long,
+        val currentTapped: Boolean,
         val finished: Boolean,
         val states: Map<String, StateSnap>
     )
@@ -382,6 +380,7 @@ class AutoController(val cfg: AutoConfig) {
         current = current,
         currentStart = currentStart,
         currentEnd = currentEnd,
+        currentTapped = currentTapped,
         finished = finished,
         states = states.mapValues { (_, s) ->
             StateSnap(
@@ -432,6 +431,7 @@ class AutoController(val cfg: AutoConfig) {
         }
         finished = snap.finished
         current = snap.current
+        currentTapped = snap.currentTapped
         // shift the restored step window by the time that has passed since the tap was
         // reported, so the step keeps the remaining hold it had instead of expiring early
         // (or immediately) and being counted as a short clean trial
@@ -449,6 +449,15 @@ class AutoController(val cfg: AutoConfig) {
         if (stage == Stage.RAMP_DOWN && current != null) {
             // already ramping down; keep it but make sure it ends promptly
             return TickResult.NewStep(current!!)
+        }
+        val cur = current
+        if (cur != null && (cur.kind == StepKind.SHAM || cur.kind == StepKind.RECOVERY)) {
+            // close a pending control/recovery step exactly once before aborting it (D6)
+            if (cur.kind == StepKind.SHAM) {
+                states[cur.stressor]?.log?.add(TrialLog(0f, 0, "sham", currentTapped, sham = true))
+            } else {
+                cur.stressor?.let { id -> states[id]?.log?.add(TrialLog(cur.level, 0, "recovery", currentTapped)) }
+            }
         }
         queue.clear()
         comboQueue.clear()
@@ -473,6 +482,7 @@ class AutoController(val cfg: AutoConfig) {
             title = "ramp-down — stopping stress"
         )
         current = s
+        currentTapped = false
         currentStart = now
         currentEnd = now + ((s.rampSec + s.holdSec) * 1000f).toLong()
         return s
@@ -488,11 +498,13 @@ class AutoController(val cfg: AutoConfig) {
             val maxHold = remainingMs / 1000f - step.rampSec - 0.4f
             val clamped = if (step.holdSec > maxHold) step.copy(holdSec = maxHold.coerceAtLeast(1f)) else step
             current = clamped
+            currentTapped = false
             currentStart = now
             currentEnd = now + ((clamped.rampSec + clamped.holdSec) * 1000f).toLong()
             return clamped
         }
         current = step
+        currentTapped = false
         currentStart = now
         currentEnd = now + ((step.rampSec + step.holdSec) * 1000f).toLong()
         return step
@@ -564,6 +576,13 @@ class AutoController(val cfg: AutoConfig) {
                 id = found
                 activeStair = id
                 if (id == null) return null
+                // A cutout during screening must be retested at (not above) the screening level so
+                // it cannot be dropped from the staircase outcome.
+                val started = states[id]
+                if (started != null && started.screenTaps > 0) {
+                    val screenIdx = levels.indexOfLast { it <= cfg.screeningLevel }.coerceAtLeast(0)
+                    if (started.idx > screenIdx) started.idx = screenIdx
+                }
             }
             val st = states[id] ?: return null
             if (!st.done) {
@@ -703,11 +722,12 @@ class AutoController(val cfg: AutoConfig) {
             }
             StepKind.SHAM -> {
                 val st = states[cur.stressor] ?: return
-                st.log.add(TrialLog(0f, 0, "sham", false, sham = true))
+                // single closing record for the control step (D6: was logged twice on a tap)
+                st.log.add(TrialLog(0f, 0, "sham", currentTapped, sham = true))
             }
             StepKind.RECOVERY -> {
                 val st = cur.stressor?.let { states[it] }
-                st?.log?.add(TrialLog(cur.level, 0, "recovery", false))
+                st?.log?.add(TrialLog(cur.level, 0, "recovery", currentTapped))
             }
             StepKind.COMBO -> {
                 val hitCount = if (tapped) 1 else 0
@@ -891,9 +911,12 @@ class AutoController(val cfg: AutoConfig) {
         val conf = confIdx?.let { levels[it] }
         val bord = bordIdx?.let { levels[it] }
         val soakNote = if (st.soakDone && cfg.soakSec > 0) " incl. ${cfg.soakSec} s soak at max" else ""
+        val screeningIdx = levels.indexOfLast { it <= cfg.screeningLevel }.coerceAtLeast(0)
+        val screeningRetested = screeningIdx < levels.size && st.trials[screeningIdx] > 0
         val outcome = when {
             confIdx != null -> "reproducible at ${cleanNumber(levels[confIdx])}% (${st.hits[confIdx]}/${st.trials[confIdx]} cutouts)"
             bordIdx != null -> "borderline at ${cleanNumber(levels[bordIdx])}% (${st.hits[bordIdx]}/${st.trials[bordIdx]} cutouts, not reproducible)"
+            st.screenTaps > 0 && !screeningRetested -> "cutout during screening; staircase not concluded"
             st.maxTested != null -> "not reproduced up to ${cleanNumber(st.maxTested!!)}%$soakNote"
             st.screenTaps > 0 -> "cutout during screening; staircase not concluded"
             else -> "not tested"
@@ -910,6 +933,7 @@ class AutoController(val cfg: AutoConfig) {
             screenTaps = st.screenTaps,
             shamTaps = st.shamTaps,
             shamDone = st.shamDone,
+            soakDone = st.soakDone,
             maxLevelTested = st.maxTested,
             reproducible = confIdx != null,
             outcome = outcome,
@@ -936,12 +960,19 @@ class AutoController(val cfg: AutoConfig) {
         return arr
     }
 
-    /** Conclusion derived purely from recorded trial data. */
-    fun conclusion(): Conclusion {
+    /**
+     * Conclusion derived from recorded trial data plus objective gap attribution.
+     * [gap] comes from [GapEvaluator.analyze] on the run's objective gaps, so capture evidence
+     * (audio dropouts) is evaluated alongside listener taps and never silently ignored.
+     */
+    fun conclusion(gap: GapAnalysis = GapAnalysis()): Conclusion {
         val th = thresholds()
         val confirmed = th.filter { it.confirmedLevel != null }
         val borderline = th.filter { it.confirmedLevel == null && it.borderlineLevel != null }
         val comboHits = combos.filter { it.cutOut }
+        val gapConfirmed = gap.confirmed
+        val gapBorderline = gap.borderline
+        val gapComboRows = gap.comboRows
         val likely = ArrayList<String>()
         val combosLikely = ArrayList<String>()
         confirmed.forEach { t ->
@@ -950,10 +981,26 @@ class AutoController(val cfg: AutoConfig) {
         comboHits.forEach { c ->
             combosLikely.add("${c.label} at " + c.levels.joinToString(" + ") { cleanNumber(it) + "%" })
         }
+        val gapLikely = gapConfirmed.map { g ->
+            "${Stressors.display(g.stressor)} at ${cleanNumber(g.confirmedLevel!!)}% (objective gaps: ${g.outcome})"
+        }
+        val gapComboLikely = gapComboRows.map { r ->
+            "${r.label} (${r.gaps} gap(s), total ${r.totalMs} ms, longest ${r.longestMs} ms)"
+        }
+        val gapBorderText = gapBorderline.map { g ->
+            "${Stressors.display(g.stressor)} — ${g.outcome}"
+        }
+        fun appendGapPhaseNotes(sb: StringBuilder) {
+            if (gap.shamGaps > 0) sb.append("Objective gaps during control checks (no stress applied): ${gap.shamGaps} — treated as false positives, not attributed. ")
+            if (gap.baselineGaps > 0) sb.append("Objective gaps during baseline (no stress active): ${gap.baselineGaps} — logged, not attributed. ")
+            if (gap.otherGaps > 0) sb.append("Objective gaps during recovery/other phases: ${gap.otherGaps} — listed in the gap table, not used as a threshold. ")
+        }
+        val hasTapLikely = confirmed.isNotEmpty() || comboHits.isNotEmpty()
+        val hasGapLikely = gapConfirmed.isNotEmpty() || gapComboRows.isNotEmpty()
         val headline: String
         val text: String
         when {
-            confirmed.isNotEmpty() || comboHits.isNotEmpty() -> {
+            hasTapLikely || hasGapLikely -> {
                 headline = "likely cause identified"
                 val sb = StringBuilder()
                 if (confirmed.isNotEmpty()) {
@@ -961,9 +1008,19 @@ class AutoController(val cfg: AutoConfig) {
                     sb.append(confirmed.joinToString("; ") { "${Stressors.display(it.stressor)} at ${cleanNumber(it.confirmedLevel!!)}% (${it.outcome})" })
                     sb.append(". ")
                 }
+                if (gapLikely.isNotEmpty()) {
+                    sb.append("Reproducible objective audio gaps (capture): ")
+                    sb.append(gapLikely.joinToString("; "))
+                    sb.append(". ")
+                }
                 if (comboHits.isNotEmpty()) {
                     sb.append("Cut-outs in combination phase: ")
                     sb.append(combosLikely.joinToString("; "))
+                    sb.append(" — attributed to the combination, not to a single stressor. ")
+                }
+                if (gapComboLikely.isNotEmpty()) {
+                    sb.append("Objective audio gaps in combination phase: ")
+                    sb.append(gapComboLikely.joinToString("; "))
                     sb.append(" — attributed to the combination, not to a single stressor. ")
                 }
                 if (borderline.isNotEmpty()) {
@@ -971,10 +1028,16 @@ class AutoController(val cfg: AutoConfig) {
                     sb.append(borderline.joinToString("; ") { "${Stressors.display(it.stressor)} at ${cleanNumber(it.borderlineLevel!!)}% (${it.outcome})" })
                     sb.append(". ")
                 }
+                if (gapBorderline.isNotEmpty()) {
+                    sb.append("Objective gaps without a repeated level (not reproducible): ")
+                    sb.append(gapBorderText.joinToString("; "))
+                    sb.append(". ")
+                }
                 if (baselineTaps > 0) sb.append("$baselineTaps tap(s) during baseline are treated as false positives. ")
+                appendGapPhaseNotes(sb)
                 text = sb.toString().trim()
             }
-            borderline.isNotEmpty() || th.any { it.shamTaps > 0 } -> {
+            borderline.isNotEmpty() || th.any { it.shamTaps > 0 } || gap.totalGaps > 0 -> {
                 headline = "not conclusively reproduced"
                 val sb = StringBuilder()
                 if (borderline.isNotEmpty()) {
@@ -988,6 +1051,16 @@ class AutoController(val cfg: AutoConfig) {
                     sb.append(shams.joinToString(", ") { "${Stressors.display(it.stressor)} ×${it.shamTaps}" })
                     sb.append(". ")
                 }
+                if (gap.totalGaps > 0) {
+                    if (gapBorderline.isNotEmpty()) {
+                        sb.append("Objective audio gaps were recorded but not repeated at one stress level (need ${cfg.confirmHits} gap-positive trials): ")
+                        sb.append(gapBorderText.joinToString("; "))
+                        sb.append(". ")
+                    } else {
+                        sb.append("No objective gaps occurred in stress phases; ${gap.totalGaps} gap(s) recorded in phases that are not attributed to a stress level. ")
+                    }
+                    appendGapPhaseNotes(sb)
+                }
                 text = sb.toString().trim()
             }
             else -> {
@@ -995,18 +1068,32 @@ class AutoController(val cfg: AutoConfig) {
                 val maxLv = th.mapNotNull { it.maxLevelTested }.maxOrNull()
                 val tested = th.filter { it.tested }.joinToString(", ") { Stressors.display(it.stressor) }
                 val extras = ArrayList<String>()
-                if (cfg.soakSec > 0 && th.any { it.shamDone || it.tested }) extras.add("${cfg.soakSec} s soak at max level")
+                if (cfg.soakSec > 0 && th.any { it.soakDone }) extras.add("${cfg.soakSec} s soak at max level")
                 if (combos.isNotEmpty()) {
                     extras.add(if (combos.any { it.maxFallback }) "sustained fallback combinations (${combos.size})" else "combinations (${combos.size})")
                 }
                 text = if (th.none { it.tested }) {
-                    "No cutouts were reported and no staircase was completed."
+                    "No cutouts were reported, no objective audio gaps were detected, and no staircase was completed."
                 } else {
-                    "No cutouts were reported for: $tested at any tested level${maxLv?.let { " (up to ${cleanNumber(it)}%)" } ?: ""}${if (extras.isNotEmpty()) ", including " + extras.joinToString(" and ") else ""}. The issue was not reproduced at the maximum safe levels tested."
+                    "No cutouts or objective audio gaps were observed for: $tested at any tested level${maxLv?.let { " (up to ${cleanNumber(it)}%)" } ?: ""}${if (extras.isNotEmpty()) ", including " + extras.joinToString(" and ") else ""}. The issue was not reproduced at the maximum safe levels tested."
                 }
             }
         }
-        return Conclusion(headline, text, likely, combosLikely, baselineTaps)
+        return Conclusion(
+            headline = headline,
+            text = text,
+            likelyStressors = likely,
+            likelyCombos = combosLikely,
+            baselineFalseTaps = baselineTaps,
+            gapLikely = gapConfirmed.map { "${Stressors.display(it.stressor)} at ${cleanNumber(it.confirmedLevel!!)}%" },
+            gapCombos = gapComboLikely,
+            gapBorderline = gapBorderText,
+            objectiveGapCount = gap.totalGaps,
+            gapAttributedGaps = gap.attributedGaps,
+            gapShamGaps = gap.shamGaps,
+            gapBaselineGaps = gap.baselineGaps,
+            gapOtherGaps = gap.otherGaps
+        )
     }
 }
 
@@ -1015,5 +1102,13 @@ data class Conclusion(
     val text: String,
     val likelyStressors: List<String>,
     val likelyCombos: List<String>,
-    val baselineFalseTaps: Int
+    val baselineFalseTaps: Int,
+    val gapLikely: List<String> = emptyList(),
+    val gapCombos: List<String> = emptyList(),
+    val gapBorderline: List<String> = emptyList(),
+    val objectiveGapCount: Int = 0,
+    val gapAttributedGaps: Int = 0,
+    val gapShamGaps: Int = 0,
+    val gapBaselineGaps: Int = 0,
+    val gapOtherGaps: Int = 0
 )

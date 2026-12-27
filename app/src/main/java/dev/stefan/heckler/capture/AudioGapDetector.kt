@@ -144,6 +144,8 @@ class AudioGapDetector(
             val streamStartMono = SystemClock.elapsedRealtime()
             var sawSound = false
             var noOutputReported = false
+            var silentReported = false
+            var silenceCapped = false
             var lastLoudMono = 0L
             var inGap = false
             var gapStartMono = 0L
@@ -171,10 +173,12 @@ class AudioGapDetector(
                 val loud = dbfs > QUIET_DBFS
                 if (loud) {
                     sawSound = true
-                    if (noOutputReported) {
+                    if (noOutputReported || silentReported) {
                         noOutputReported = false
+                        silentReported = false
                         if (running) listener.onState("listening")
                     }
+                    silenceCapped = false
                     if (inGap) {
                         inGap = false
                         val dur = (monoMs - gapStartMono).coerceAtLeast(0L)
@@ -185,7 +189,7 @@ class AudioGapDetector(
                     lastLoudMono = monoMs
                 } else {
                     if (!inGap) {
-                        if (sawSound && monoMs - lastLoudMono >= GAP_START_MS) {
+                        if (sawSound && !silenceCapped && monoMs - lastLoudMono >= GAP_START_MS) {
                             inGap = true
                             gapStartMono = lastLoudMono
                             gapMinDbfs = dbfs
@@ -194,19 +198,20 @@ class AudioGapDetector(
                     } else {
                         if (dbfs < gapMinDbfs) gapMinDbfs = dbfs
                         if (monoMs - gapStartMono >= MAX_GAP_MS) {
-                            // do not let one endless silence swallow the whole session
+                            // Close one capped record; do not immediately start a new 8 s pseudo-gap
+                            // for the same ongoing silence. Only sound returning re-arms detection.
                             inGap = false
+                            silenceCapped = true
                             val end = monoMs
                             listener.onGapEnd(gapStartMono, end, end - gapStartMono, gapMinDbfs)
-                            lastLoudMono = end
                         }
                     }
                     if (!sawSound && !noOutputReported && monoMs - streamStartMono > 5000L) {
                         noOutputReported = true
                         if (running) listener.onState("listening — no media output captured yet")
                     }
-                    if (sawSound && noOutputReported && monoMs - lastLoudMono > 6000L) {
-                        noOutputReported = true
+                    if (sawSound && !silentReported && monoMs - lastLoudMono > 6000L) {
+                        silentReported = true
                         if (running) listener.onState("listening — media output is silent")
                     }
                 }
@@ -221,7 +226,9 @@ class AudioGapDetector(
             runCatching { rec?.release() }
             if (record === rec) record = null
             listener.onLevel(null)
-            if (rec != null) listener.onState("stopped")
+            // Do not emit a trailing "stopped" state here: an explicit stop publishes its own final
+            // state, and failure states ("unavailable: ...") must stay visible instead of being
+            // overwritten by a late callback from this thread.
         }
     }
 }
