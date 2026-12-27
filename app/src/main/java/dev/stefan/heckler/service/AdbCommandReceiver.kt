@@ -82,6 +82,8 @@ class AdbCommandReceiver : BroadcastReceiver() {
                     Control.disableCapture(ctx)
                     "capture stopped"
                 }
+                "capture_tone_mode_on" -> Engine.setCaptureToneMode(true)
+                "capture_tone_mode_off" -> Engine.setCaptureToneMode(false)
                 "monitor_cpu_on" -> Engine.setMonitorStress(cpu = true)
                 "monitor_cpu_off" -> Engine.setMonitorStress(cpu = false)
                 "monitor_mem_on" -> Engine.setMonitorStress(memory = true)

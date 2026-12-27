@@ -37,9 +37,11 @@ class AudioGapDetector(
         fun onGapStart(monoMs: Long)
         fun onGapEnd(startMonoMs: Long, endMonoMs: Long, durationMs: Long, minDbfs: Float,
                      micro: Boolean, relDropDb: Float)
+        fun onClick(monoMs: Long, residual: Int, peak: Int)
     }
 
     @Volatile private var running = false
+    @Volatile private var toneMode = false
     private var thread: Thread? = null
     private var record: AudioRecord? = null
     private var requested = false
@@ -72,7 +74,16 @@ class AudioGapDetector(
         private const val MIN_MICRO_MS = 0.75                        // catches >=1 ms dropouts
         private const val MIN_GAP_REPORT_MS = 20L
         private const val MAX_GAP_MS = 8000L
+        // tone-mode click / phase-continuity detector (2nd-difference residual on 440 Hz-like tone)
+        private const val CLICK_RESIDUAL_THRESHOLD = 900
+        private const val CLICK_MIN_PEAK = 2500
+        private const val CLICK_COOLDOWN_MS = 5.0
         const val VERSION = "0.25ms-rel-v3"
+    }
+
+    /** Enable click/phase-jump detection (only meaningful for constant-tone test content). */
+    fun setToneMode(enabled: Boolean) {
+        toneMode = enabled
     }
 
     @SuppressLint("MissingPermission")
@@ -176,6 +187,12 @@ class AudioGapDetector(
             var gapRefDb = -120f
             var refDb: Float? = null
             var levelTick = 0
+            var prevL1 = 0
+            var prevL2 = 0
+            var havePrev = 0
+            var lastHopQuiet = true
+            var hopsSinceQuiet = 0
+            var lastClickMs = -1000.0
 
             while (running) {
                 val n = rec.read(buf, 0, buf.size)
@@ -210,6 +227,26 @@ class AudioGapDetector(
                         if (v > peak) peak = v
                     }
                     val db = if (peak > 0) (20.0 * log10(peak / 32768.0)).toFloat().coerceIn(-120f, 0f) else -120f
+                    var clickResidual = 0
+                    if (toneMode && havePrev >= 2) {
+                        val base = WIN_SHORTS + h * HOP_SHORTS
+                        for (j in 0 until HOP_FRAMES) {
+                            val x = work[base + j * 2].toInt()
+                            val res = kotlin.math.abs(x - 2 * prevL1 + prevL2)
+                            if (res > clickResidual) clickResidual = res
+                            prevL2 = prevL1
+                            prevL1 = x
+                        }
+                        havePrev += HOP_FRAMES
+                    } else {
+                        val base = WIN_SHORTS + h * HOP_SHORTS
+                        for (j in 0 until HOP_FRAMES) {
+                            val x = work[base + j * 2].toInt()
+                            prevL2 = prevL1
+                            prevL1 = x
+                        }
+                        havePrev += HOP_FRAMES
+                    }
                     val endFrame = framesRead + (h + 1).toLong() * HOP_FRAMES
                     val monoEnd = anchorMonoMs + (endFrame - anchorFrame) * 1000.0 / SAMPLE_RATE
                     val monoNow = monoEnd.toLong()
@@ -222,6 +259,7 @@ class AudioGapDetector(
                     } else {
                         db < maxOf(ABS_FLOOR_DBFS, ref - REL_DROP_DB)
                     }
+                    val prevHopQuiet = lastHopQuiet
                     if (!quiet) {
                         if (db >= MIN_REF_DBFS) {
                             val r = refDb
@@ -279,6 +317,15 @@ class AudioGapDetector(
                             }
                         }
                     }
+                    if (quiet) hopsSinceQuiet = 0 else hopsSinceQuiet++
+                    val clickThreshold = maxOf(CLICK_RESIDUAL_THRESHOLD.toFloat(), peak * 0.15f)
+                    if (toneMode && !quiet && !prevHopQuiet && hopsSinceQuiet >= 8 && sawSound && havePrev >= 24 &&
+                        peak > CLICK_MIN_PEAK && clickResidual > clickThreshold &&
+                        monoEnd - lastClickMs >= CLICK_COOLDOWN_MS) {
+                        lastClickMs = monoEnd
+                        listener.onClick(Math.round(monoEnd), clickResidual, peak)
+                    }
+                    lastHopQuiet = quiet
                     if (!sawSound && !noOutputReported && monoNow - streamStartMono > 5000L) {
                         noOutputReported = true
                         if (running) listener.onState("listening — no media output captured yet")

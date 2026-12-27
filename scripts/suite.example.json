@@ -1,0 +1,9 @@
+{
+  "name": "phase3",
+  "routines": [
+    {"routine": "detector-selftest", "duration": 66},
+    {"routine": "tone-threshold", "apps": ["com.aimp.player", "com.github.anrimian.musicplayer", "org.videolan.vlc", "dev.stefan.nocturne"], "repeats": 3},
+    {"routine": "tone-deep", "apps": ["dev.stefan.nocturne"], "repeats": 1, "trace": true},
+    {"routine": "ruhe-defect4", "apps": ["com.aimp.player", "com.github.anrimian.musicplayer", "org.videolan.vlc", "dev.stefan.nocturne"], "repeats": 3}
+  ]
+}

@@ -149,6 +149,9 @@ object Engine {
     private var eventSeq = 0
     private val gaps = ArrayList<GapRecord>()
     private val monitorGaps = ArrayList<GapRecord>()
+    private val clicks = ArrayList<ClickRecord>()
+    private val monitorClicks = ArrayList<ClickRecord>()
+    private var clickSeq = 0
     private var gapSeq = 0
     private val audioStops = ArrayList<AudioStopRecord>()
     private var audioStopSeq = 0
@@ -409,6 +412,8 @@ object Engine {
         pendingStopReason = ""
         events.clear(); eventSeq = 0
         gaps.clear(); monitorGaps.clear(); gapSeq = 0
+        clicks.clear(); monitorClicks.clear(); clickSeq = 0
+        detector?.setToneMode(runCtxContentKind == "tone")
         audioStops.clear(); audioStopSeq = 0
         markers.clear(); monitorMarkers.clear()
         violations.clear(); trimEvents.clear()
@@ -911,6 +916,7 @@ object Engine {
         val samplesSnap = allSamples.toList()
         val eventsSnap = events.toList()
         val gapsSnap = gaps.toList()
+        val clicksSnap = clicks.toList()
         // close any still-open target-audio stop as unrecovered at run end
         for (rec in audioStops) {
             if (rec.tEndMs == null) {
@@ -963,6 +969,7 @@ object Engine {
             combosSkippedReason = c?.combosSkippedReason ?: "",
             events = eventsSnap,
             gaps = gapsSnap,
+            clicks = clicksSnap,
             audioStops = audioStopsSnap,
             markers = markersSnap,
             samples = samplesSnap,
@@ -1158,6 +1165,14 @@ object Engine {
                 perfettoTrace = (perfettoTrace ?: "").trim().take(80)
             )
         }
+    }
+
+    /** Enable/disable tone-mode click/phase-glitch detection on the active capture detector. */
+    fun setCaptureToneMode(enabled: Boolean): String {
+        val det = synchronized(lock) { detector }
+        if (det == null) return "ignored (no active capture)"
+        det.setToneMode(enabled)
+        return if (enabled) "capture tone mode on (click/phase detection)" else "capture tone mode off"
     }
 
     /**
@@ -1615,6 +1630,15 @@ object Engine {
         o.put("objectiveGaps", JSONObject().put("count", visibleGaps.size)
             .put("last", visibleGaps.lastOrNull()?.let { gapJson(it) } ?: JSONObject.NULL)
             .put("recent", recentGaps))
+        fun clickJson(c: ClickRecord): JSONObject = JSONObject()
+            .put("id", c.id).put("tMs", c.tMs).put("monoMs", c.monoMs)
+            .put("residual", c.residual).put("peak", c.peak)
+        val visibleClicks = if (!running && detector != null) monitorClicks else clicks
+        val recentClicks = JSONArray()
+        for (c in visibleClicks.takeLast(50)) recentClicks.put(clickJson(c))
+        o.put("clicks", JSONObject().put("count", visibleClicks.size)
+            .put("last", visibleClicks.lastOrNull()?.let { clickJson(it) } ?: JSONObject.NULL)
+            .put("recent", recentClicks))
         val openStop = activeAudioStop()
         o.put("audioStopActive", openStop != null)
         o.put("audioStopElapsedMs", openStop?.let { (tMs - it.tStartMs).coerceAtLeast(0L) } ?: 0L)
@@ -1874,7 +1898,10 @@ object Engine {
                     monitorStartMono = now
                     gaps.clear()
                     monitorGaps.clear()
+                    clicks.clear()
+                    monitorClicks.clear()
                     gapSeq = 0
+                    clickSeq = 0
                 }
                 val det = AudioGapDetector(appCtx, projection, object : AudioGapDetector.Listener {
                     override fun onState(state: String) {
@@ -1982,7 +2009,27 @@ object Engine {
                             Log.i(TAG, "objective ${if (micro) "micro-dropout" else "gap"} #${rec.id} at ${startMs}ms lasting ${durationMs}ms (min ${"%.1f".format(minDbfs)} dBFS, drop ${"%.1f".format(relDropDb)} dB) phase='${rec.phaseText}'")
                         }
                     }
+
+                    override fun onClick(monoMs: Long, residual: Int, peak: Int) {
+                        val wall = System.currentTimeMillis()
+                        synchronized(lock) {
+                            if (!running) {
+                                val mStart = if (monitorStartMono != 0L) monitorStartMono else monoMs
+                                val rec = ClickRecord(++clickSeq, (monoMs - mStart).coerceAtLeast(0L), monoMs, wall, residual, peak)
+                                monitorClicks.add(rec)
+                                while (monitorClicks.size > 200) monitorClicks.removeAt(0)
+                                MonitorLog.appendClick(appCtx, rec)
+                                return@synchronized
+                            }
+                            val tRel = (monoMs - runStartMono).coerceAtLeast(0L)
+                            val rec = ClickRecord(++clickSeq, tRel, monoMs, wall, residual, peak)
+                            clicks.add(rec)
+                            while (clicks.size > 2000) clicks.removeAt(0)
+                            Log.i(TAG, "click/phase glitch #${rec.id} at ${tRel}ms residual=$residual peak=$peak")
+                        }
+                    }
                 })
+                det.setToneMode(running && runCtxContentKind == "tone")
                 detector = det
                 captureStateText = "starting"
                 det.start()

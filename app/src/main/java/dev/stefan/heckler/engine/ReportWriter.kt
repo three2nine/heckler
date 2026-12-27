@@ -134,6 +134,10 @@ object ReportWriter {
             JSONObject().put("level", round1(l.level)).put("trial", l.trial).put("kind", l.kind).put("hit", l.hit).put("sham", l.sham)
         }))
 
+    private fun clickToJson(c: ClickRecord): JSONObject = JSONObject()
+        .put("id", c.id).put("tMs", c.tMs).put("monoMs", c.monoMs)
+        .put("residual", c.residual).put("peak", c.peak)
+
     private fun gapToJson(g: GapRecord): JSONObject = JSONObject()
         .put("id", g.id).put("tStartMs", g.tStartMs).put("tEndMs", g.tEndMs).put("durationMs", g.durationMs)
         .put("minDbfs", round1(g.minDbfs)).put("phaseText", g.phaseText)
@@ -325,6 +329,7 @@ object ReportWriter {
         o.put("combosSkippedReason", a.combosSkippedReason)
         o.put("events", JSONArray(a.events.map { it.toJson() }))
         o.put("objectiveGaps", JSONArray(a.gaps.map { gapToJson(it) }))
+        o.put("clicks", JSONArray(a.clicks.map { clickToJson(it) }))
         o.put("audioStops", JSONArray(a.audioStops.map { it.toJson() }))
         o.put("markers", JSONArray(a.markers.map { it.toJson() }))
 
@@ -369,6 +374,8 @@ object ReportWriter {
         val activeTaps = a.events.count { !it.undone }
         val gapCount = a.gaps.size
         val microGapCount = a.gaps.count { it.micro }
+        val clickCount = a.clicks.size
+        val clickMaxResidual = a.clicks.maxOfOrNull { it.residual } ?: 0
         val microGapMinMs = a.gaps.filter { it.micro }.minOfOrNull { it.durationMs } ?: 0L
         val gapTotalMs = a.gaps.sumOf { it.durationMs }
         val gapLongestMs = a.gaps.maxOfOrNull { it.durationMs } ?: 0L
@@ -413,6 +420,8 @@ object ReportWriter {
         val summary = JSONObject()
             .put("gapCount", gapCount)
             .put("microGapCount", microGapCount)
+            .put("clickCount", clickCount)
+            .put("clickMaxResidual", clickMaxResidual)
             .put("microGapMinMs", microGapMinMs)
             .put("gapTotalMs", gapTotalMs)
             .put("gapLongestMs", gapLongestMs)
@@ -502,7 +511,7 @@ object ReportWriter {
         val summary = r.optJSONObject("summary")
         if (summary != null) {
             sb.append("summary\n")
-            sb.append("objective gaps ${summary.optInt("gapCount")} (micro <20 ms: ${summary.optInt("microGapCount")}) · total ${summary.optLong("gapTotalMs")} ms · longest ${summary.optLong("gapLongestMs")} ms · ${summary.optDouble("gapsPerMin", 0.0)}/min · taps ${summary.optInt("taps")} · capture: ${summary.optString("captureState")}\n")
+            sb.append("objective gaps ${summary.optInt("gapCount")} (micro <20 ms: ${summary.optInt("microGapCount")}) · total ${summary.optLong("gapTotalMs")} ms · longest ${summary.optLong("gapLongestMs")} ms · ${summary.optDouble("gapsPerMin", 0.0)}/min · taps ${summary.optInt("taps")} · clicks ${summary.optInt("clickCount")} (max residual ${summary.optInt("clickMaxResidual")}) · capture: ${summary.optString("captureState")}\n")
             val ths = summary.optJSONArray("thresholds") ?: JSONArray()
             if (ths.length() > 0) {
                 val parts = ArrayList<String>()
@@ -793,7 +802,7 @@ object ReportWriter {
         w.gap(6f)
         w.heading("summary")
         val summary = report.optJSONObject("summary") ?: JSONObject()
-        w.bullet("objective gaps ${summary.optInt("gapCount")} · total ${summary.optLong("gapTotalMs")} ms · longest ${summary.optLong("gapLongestMs")} ms · ${summary.optDouble("gapsPerMin", 0.0)}/min · taps ${summary.optInt("taps")} · capture: ${summary.optString("captureState")}")
+        w.bullet("objective gaps ${summary.optInt("gapCount")} (micro ${summary.optInt("microGapCount")}) · total ${summary.optLong("gapTotalMs")} ms · longest ${summary.optLong("gapLongestMs")} ms · ${summary.optDouble("gapsPerMin", 0.0)}/min · taps ${summary.optInt("taps")} · clicks ${summary.optInt("clickCount")} · capture: ${summary.optString("captureState")}")
         val sths = summary.optJSONArray("thresholds") ?: JSONArray()
         if (sths.length() > 0) {
             val parts = ArrayList<String>()

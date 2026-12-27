@@ -306,6 +306,16 @@ data class GapRecord(
     val relDropDb: Float = 0f
 )
 
+/** Click / phase-jump detected in tone mode (2nd-difference residual, no silence required). */
+data class ClickRecord(
+    val id: Int,
+    val tMs: Long,
+    val monoMs: Long,
+    val wallMs: Long,
+    val residual: Int,
+    val peak: Int
+)
+
 data class EventRecord(
     val id: Int,
     val source: String,             // "tap" | "overlay" | "hardware" | "adb" | "in_app"

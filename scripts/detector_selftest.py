@@ -28,6 +28,7 @@ SECONDS = 180
 FREQ = 440.0
 CYCLE_S = 6.0
 DROPS = [(1.0, 0.002), (1.4, 0.005), (1.8, 0.010), (2.2, 0.020), (2.6, 0.040), (3.0, 0.100), (4.0, 0.300)]
+CLICK_OFFSET = 5.0  # 3-sample polarity glitch per 6 s cycle (click/phase detector test)
 CALIB_REMOTE = "/sdcard/Music/heckler-calib.wav"
 
 
@@ -60,6 +61,10 @@ def build_calib_wav() -> bytes:
             b = min(n, a + max(1, int(round(dur * RATE))))
             for i in range(a, b):
                 pcm[i] = 0
+        c = int((t + CLICK_OFFSET) * RATE)
+        for k in range(3):
+            if c + k < n:
+                pcm[c + k] = -pcm[c + k]
         t += CYCLE_S
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
@@ -121,6 +126,10 @@ def main() -> int:
     except Exception:
         pass
     print("capture_on:", backend.capture_on(), flush=True)
+    try:
+        print("tone mode:", backend.broadcast("capture_tone_mode_on"), flush=True)
+    except Exception as e:
+        print("tone mode cmd failed:", e, flush=True)
     t0 = time.time()
     time.sleep(args.duration)
     try:
@@ -138,10 +147,12 @@ def main() -> int:
             lines.append(json.loads(ln))
         except Exception:
             pass
-    gaps = [o for o in lines if o.get("kind") == "gap"]
-    if gaps:
-        maxm = max(int(g.get("monoStartMs") or 0) for g in gaps)
-        gaps = [g for g in gaps if maxm - int(g.get("monoStartMs") or 0) <= int(args.duration * 1000) + 8000]
+    gaps_all = [o for o in lines if o.get("kind") == "gap"]
+    clicks_all = [o for o in lines if o.get("kind") == "click"]
+    maxm = max([int(g.get("monoStartMs") or 0) for g in gaps_all] + [int(c.get("monoMs") or 0) for c in clicks_all] + [0])
+    win = (maxm - int(args.duration * 1000) - 8000, maxm)
+    gaps = [g for g in gaps_all if win[0] <= int(g.get("monoStartMs") or 0) <= win[1]]
+    clicks = [c for c in clicks_all if win[0] <= int(c.get("monoMs") or 0) <= win[1]]
     micro = [g for g in gaps if g.get("micro")]
     regular = [g for g in gaps if not g.get("micro")]
     expected_cycles = int((args.duration - 2.0) / CYCLE_S)
@@ -152,11 +163,16 @@ def main() -> int:
     print("regular durations:", dict(Counter(g.get("durationMs") for g in regular)))
     print("bucketed:", dict(bucketed))
     need = max(1, int(expected_cycles * 0.8))
+    print(f"clicks (3-sample polarity glitch at +{CLICK_OFFSET:.0f}s/cycle): {len(clicks)} (expected ~{expected_cycles})",
+          [c.get("residual") for c in clicks[:6]])
     missing = [lbl for lbl in ("2ms", "5ms", "10ms", "20ms", "40ms", "100ms", "300ms") if bucketed[lbl] < need]
     if missing:
         print("FAIL missing/under-detected classes (<80% of cycles):", ", ".join(missing))
         return 1
-    print("PASS: all programmed dropout classes detected (2–300 ms)")
+    if len(clicks) < need:
+        print(f"FAIL clicks under-detected: {len(clicks)} < {need}")
+        return 1
+    print("PASS: all programmed dropout classes detected (2–300 ms) + click/phase glitches")
     return 0
 
 

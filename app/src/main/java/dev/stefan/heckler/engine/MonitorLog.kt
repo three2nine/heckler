@@ -68,6 +68,17 @@ object MonitorLog {
         .put("intensities", JSONObject().also { j -> g.intensities.forEach { (k, v) -> j.put(k, round1(v)) } })
         .toString()
 
+    fun clickLine(c: ClickRecord): String = JSONObject()
+        .put("kind", "click")
+        .put("id", c.id)
+        .put("monoMs", c.monoMs)
+        .put("wallMs", c.wallMs)
+        .put("residual", c.residual)
+        .put("peak", c.peak)
+        .toString()
+
+    fun appendClick(ctx: Context, c: ClickRecord) = append(ctx, clickLine(c))
+
     fun markerLine(m: MarkerRecord): String = JSONObject()
         .put("kind", "marker")
         .put("wallMs", m.wallMs)

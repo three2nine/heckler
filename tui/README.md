@@ -380,3 +380,20 @@ replaced by a live ADB/socket backend without touching the layout.
   with programmed 2/5/10/20/40/100/300 ms silences every 6 s, plays it via the active app, captures
   in monitor mode (no stress) and verifies all dropout classes are detected. Last check: PASS
   (11 cycles × 7 sizes, including 2 ms 12/12).
+
+- Click / phase-glitch detection in tone mode (agent 1.6.1) — when a run's content kind is `tone`,
+  the 0.25 ms detector also computes the 2nd-difference residual of the left channel and flags
+  polarity/phase glitches (residual > max(900, 15% of local peak), steady tone, ≥2 ms away from
+  gaps) as `clicks` (report JSON `clicks`, summary `clickCount` / `clickMaxResidual`, TXT/PDF).
+  Broadcast `capture_tone_mode_on|off` toggles it for monitor-mode calibration runs. Calibration
+  file now includes a 3-sample polarity glitch at +5 s per 6 s cycle; `heckler-selftest` validates
+  both gaps and clicks (last check 4/4 glitches, 21/21 gap classes over 3 cycles).
+- Plugin events in `probes.jsonl` now carry `monoNanos` and run-relative `tMs`; `analyze_run.py`
+  checks plugin events within ±250 ms of each gap (underrun/sink_error/codec_error/player_error/
+  output_lost) and turns them into app-layer evidence.
+- `scripts/heckler_suite.py` (installed as `heckler-suite`) — autonomous test-plan orchestrator:
+  built-in routine library (`detector-selftest`, `tone-threshold`, `tone-deep`, `ruhe-defect4`,
+  `smoke`), JSON plan overrides, app adapters, content/capture/trace handling, artifact pulling,
+  quality gates (target mismatch, content change, silent capture, missing plugin, trace coverage),
+  bounded retries, automatic `analyze_run.py`, consolidated JSON + printed summary. Output dir works
+  with `heckler-compare --dir`. Smoke plan (selftest + one Nocturne auto run) passed.

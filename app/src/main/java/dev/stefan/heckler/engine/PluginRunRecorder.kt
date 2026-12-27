@@ -128,7 +128,10 @@ class PluginRunRecorder(private val runStartMonoNanos: Long, targetApp: String =
                 if (acc.seenEvents.add(key)) {
                     val ty = ev.optString("type", "event").ifEmpty { "event" }
                     acc.eventTypes[ty] = (acc.eventTypes[ty] ?: 0) + 1
-                    newEvents.put(JSONObject().put("type", ty).put("detail", ev.optString("detail", "").take(200)))
+                    val evMono = ev.optLong("monoNanos", 0L)
+                    newEvents.put(JSONObject().put("type", ty).put("detail", ev.optString("detail", "").take(200))
+                        .put("monoNanos", evMono)
+                        .put("tMs", if (evMono > 0L) ((evMono - runStartMonoNanos) / 1_000_000L) else -1L))
                 }
             }
             lines.add(

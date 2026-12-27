@@ -216,6 +216,22 @@ def main() -> int:
             pn = rec.get("pluginNear") or {}
             plugin_bad = bool(pn and (0 in pn.get("playing", [1]) or pn.get("underrunsMax", 0) > 0
                                       or pn.get("sinkErrorsMax", 0) > 0))
+            # plugin events with timestamps inside/adjacent to the gap (underrun/sink/error/output_lost...)
+            gs = int(g.get("tStartMs") or 0); ge = int(g.get("tEndMs") or gs)
+            ev_near = []
+            for e in (pn.get("events") or []):
+                et = e.get("tMs")
+                ty = str(e.get("type") or "")
+                if et is None or int(et) < 0:
+                    if ty in ("underrun", "sink_error", "codec_error", "player_error", "output_lost"):
+                        ev_near.append(e)
+                    continue
+                if gs - 250 <= int(et) <= ge + 250:
+                    ev_near.append(e)
+            rec["pluginEventsNear"] = ev_near[:10]
+            if any(str(e.get("type") or "") in ("underrun", "sink_error", "codec_error", "player_error", "output_lost")
+                   for e in ev_near):
+                plugin_bad = True
             app_stall = any(float(w["dur_ms"]) >= 40.0 for w in app_wait) or plugin_bad
             if sys_wait or sys_stall:
                 hint = "system_layer"
@@ -231,6 +247,7 @@ def main() -> int:
                 "audioOutputSleepOverlap>=30ms": [f"{s['name']}(tid {s['tid']}) {s['dur_ms']}ms S @{s['start_rel_ms']}ms, overlap gap {s['overlap_gap_ms']}ms" for s in sys_stall[:5]],
                 "playerWaits>=40ms": [f"{w['name']}(tid {w['tid']}) {w['dur_ms']}ms R @{w['start_rel_ms']}ms" for w in app_wait if float(w["dur_ms"]) >= 40.0][:5],
                 "pluginBad": plugin_bad,
+                "pluginEventsNear": [f"{e.get('type')} t={e.get('tMs')}ms {e.get('detail')}" for e in rec.get("pluginEventsNear") or []][:5],
                 "captureWait>=40ms": [f"{w['name']}(tid {w['tid']}) {w['dur_ms']}ms R" for w in cap_wait][:5],
             }
             results.append(rec)
