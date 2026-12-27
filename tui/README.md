@@ -433,3 +433,7 @@ replaced by a live ADB/socket backend without touching the layout.
   (44.1 kHz) and 4 / 22 s (48 kHz) — VLC's low-rate mono resampling crackles, while AIMP, MusicPlayer
   and Nocturne handled 22.05 kHz cleanly. `_ensure_tone_file` skips the push when the remote file
   size already matches.
+
+- D8 (agent 1.6.6): exported control endpoints (AdbStartActivity, AdbCommandReceiver ACTION_CMD,
+  ProbeReceiver) are debug-build only; release builds ignore them. Notification-stop/internal pings
+  remain functional.
