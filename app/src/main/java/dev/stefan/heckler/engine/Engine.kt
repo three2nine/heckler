@@ -1008,13 +1008,21 @@ object Engine {
     // ---------------------------------------------------------------------------------------
 
     /** Registers a cutout tap. Returns false when not running/stopping or still inside the 350 ms double-tap debounce. */
-    fun registerTap(source: String): Boolean {
+    fun registerTap(source: String, phoneWallMs: Long = -1L): Boolean {
         val now = SystemClock.elapsedRealtime()
         synchronized(lock) {
             if (!running || stopping) return false
-            if (now < lockedUntilMono) return false
-            lockedUntilMono = now + LOCKOUT_MS
-            val tMs = (now - runStartMono).coerceAtLeast(0L)
+            // External tap listeners capture the keypress time and send the calibrated phone wall
+            // clock value; map it back to the run's monotonic clock so delivery latency under CPU
+            // stress does not shift the event time (or the 350 ms debounce).
+            val eventNow = if (phoneWallMs > 0L && runStartWall > 0L) {
+                (runStartMono + (phoneWallMs - runStartWall)).coerceIn(runStartMono, now)
+            } else now
+            if (eventNow < lockedUntilMono) return false
+            lockedUntilMono = eventNow + LOCKOUT_MS
+            val tMs = (eventNow - runStartMono).coerceAtLeast(0L)
+            val eventWall = if (phoneWallMs > 0L) phoneWallMs else System.currentTimeMillis()
+            val eventMonoNanos = runStartMonoNanos + tMs * 1_000_000L
             val c = autoController
             val cur = currentStep
             var phaseKind: String
@@ -1045,8 +1053,8 @@ object Engine {
                 id = ++eventSeq,
                 source = source,
                 tMs = tMs,
-                wallMs = System.currentTimeMillis(),
-                monoNanos = SystemClock.elapsedRealtimeNanos(),
+                wallMs = eventWall,
+                monoNanos = eventMonoNanos,
                 mode = mode?.name?.lowercase() ?: "manual",
                 phaseKind = phaseKind,
                 phaseText = phaseTitle,
@@ -1076,7 +1084,7 @@ object Engine {
             events.add(ev)
             autoUndoEventId = -1
             if (mode == RunMode.AUTO && c != null && cur != null) {
-                val res = c.onTap(now)
+                val res = c.onTap(eventNow)
                 ev.attribution = c.lastAttribution.ifEmpty { "logged" }
                 // the controller snapshots its state before every tap, whatever the step kind
                 if (c.canUndo()) autoUndoEventId = ev.id

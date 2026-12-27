@@ -13,8 +13,8 @@ android {
         applicationId = "dev.stefan.heckler"
         minSdk = 29
         targetSdk = 35
-        versionCode = 21
-        versionName = "1.6.3"
+        versionCode = 22
+        versionName = "1.6.4"
     }
 
     buildTypes {

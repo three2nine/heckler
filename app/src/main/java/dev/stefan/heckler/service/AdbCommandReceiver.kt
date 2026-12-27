@@ -15,7 +15,7 @@ import org.json.JSONObject
  *
  *   adb shell am broadcast -a dev.stefan.heckler.CMD -p dev.stefan.heckler --es cmd state
  *   ... --es cmd report | events | thresholds | telemetry | ping
- *   ... --es cmd stop | tap | undo | delete_last | audio_stop | audio_continue | capture_stop
+ *   ... --es cmd stop | tap [--el tap_wall_ms <phone epoch ms>] | time | undo | delete_last | audio_stop | audio_continue | capture_stop
  *   (optional --es source <label> for tap/audio_stop/audio_continue, default "adb")
  *
  * Starting a run straight from a broadcast only works while heckler is in the foreground (or holds
@@ -68,7 +68,11 @@ class AdbCommandReceiver : BroadcastReceiver() {
                     Engine.requestStop("adb_stop")
                     "stopping"
                 } else "not running"
-                "tap" -> if (Engine.registerTap(source)) "accepted" else "ignored (not running, stopping, or inside the 350 ms double-tap debounce)"
+                "tap" -> {
+                    val tapWall = if (intent.hasExtra("tap_wall_ms")) intent.getLongExtra("tap_wall_ms", -1L) else -1L
+                    if (Engine.registerTap(source, tapWall)) "accepted" else "ignored (not running, stopping, or inside the 350 ms double-tap debounce)"
+                }
+                "time" -> System.currentTimeMillis().toString()
                 "audio_stop" -> Engine.registerAudioStop(source)
                 "audio_continue" -> Engine.registerAudioContinue(source)
                 "marker" -> Engine.registerMarker(
@@ -96,7 +100,7 @@ class AdbCommandReceiver : BroadcastReceiver() {
                     Control.setKeepAwake(ctx, false)
                     "keep awake off"
                 }
-                else -> "unknown cmd '$cmd'. supported: ping, state, snapshot, report, events, thresholds, telemetry, start_manual, start_auto, stop, tap, undo, delete_last, audio_stop, audio_continue, marker, os_sample, capture_stop, keep_awake_on, keep_awake_off, monitor_cpu_on, monitor_cpu_off, monitor_mem_on, monitor_mem_off"
+                else -> "unknown cmd '$cmd'. supported: ping, state, snapshot, report, events, thresholds, telemetry, start_manual, start_auto, stop, tap, undo, delete_last, audio_stop, audio_continue, marker, os_sample, capture_stop, keep_awake_on, keep_awake_off, monitor_cpu_on, monitor_cpu_off, monitor_mem_on, monitor_mem_off, time"
             }
         } catch (t: Throwable) {
             "error: ${t.javaClass.simpleName}: ${t.message}"
