@@ -215,10 +215,13 @@ def main() -> int:
             cap_wait = [w for w in waits if name_matches(w["name"], CAPTURE_HINTS)
                         and float(w["dur_ms"]) >= 40.0]
             gs0 = int(g.get("tStartMs") or 0); ge0 = int(g.get("tEndMs") or gs0)
+            # human reaction taps arrive ~0.3-1.2 s after the audible gap; include a generous
+            # post-gap window and record the lag relative to gap start.
             taps_near = [e for e in report_events
-                         if abs(int(e.get("tMs") or 0) - gs0) <= 500 or gs0 <= int(e.get("tMs") or 0) <= ge0]
+                         if gs0 - 300 <= int(e.get("tMs") or 0) <= ge0 + 1500]
             if taps_near:
-                rec["tapsNear"] = [{"tMs": e.get("tMs"), "source": e.get("source"), "phase": e.get("phaseKind")}
+                rec["tapsNear"] = [{"tMs": e.get("tMs"), "source": e.get("source"), "phase": e.get("phaseKind"),
+                                    "latencyMs": int(e.get("tMs") or 0) - gs0}
                                    for e in taps_near[:10]]
             pn = rec.get("pluginNear") or {}
             plugin_bad = bool(pn and (0 in pn.get("playing", [1]) or pn.get("underrunsMax", 0) > 0
@@ -255,7 +258,7 @@ def main() -> int:
                 "playerWaits>=40ms": [f"{w['name']}(tid {w['tid']}) {w['dur_ms']}ms R @{w['start_rel_ms']}ms" for w in app_wait if float(w["dur_ms"]) >= 40.0][:5],
                 "pluginBad": plugin_bad,
                 "pluginEventsNear": [f"{e.get('type')} t={e.get('tMs')}ms {e.get('detail')}" for e in rec.get("pluginEventsNear") or []][:5],
-                "tapsNear": [f"tap t={e.get('tMs')}ms source={e.get('source')}" for e in rec.get("tapsNear") or []][:5],
+                "tapsNear": [f"tap t={e.get('tMs')}ms source={e.get('source')} lag={e.get('latencyMs')}ms" for e in rec.get("tapsNear") or []][:5],
                 "captureWait>=40ms": [f"{w['name']}(tid {w['tid']}) {w['dur_ms']}ms R" for w in cap_wait][:5],
             }
             results.append(rec)
