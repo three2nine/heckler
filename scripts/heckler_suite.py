@@ -109,8 +109,22 @@ class Suite:
         self.nocturne_baseline = self.nocturne_health()
         if self.nocturne_baseline:
             print(f"health baseline: {len(self.nocturne_baseline)} existing Nocturne crash/ANR dropbox entr(y/ies) ignored", flush=True)
+        # Keep the phone screen awake for the whole unattended suite: VLC (and some players) pause
+        # when the screen times out, which otherwise makes later runs invalid ("media output silent").
+        try:
+            res = self.backend.broadcast("keep_awake_on", timeout=6.0)
+            print(f"keep awake: {res}", flush=True)
+        except Exception as e:
+            print(f"keep awake failed: {e}", flush=True)
 
     # ---- helpers -------------------------------------------------------
+    def finish(self) -> None:
+        try:
+            self.backend.broadcast("keep_awake_off", timeout=6.0)
+        except Exception:
+            pass
+        self.pause_all()
+
     def pause_all(self) -> None:
         try:
             self.backend.shell(["input", "keyevent", "KEYCODE_MEDIA_PAUSE"], timeout=5.0)
@@ -459,7 +473,7 @@ def main() -> int:
     print(f"\nresults: {saved}")
     print(f"compare: heckler-compare --dir {out}")
     try:
-        suite.pause_all()
+        suite.finish()
     except Exception:
         pass
     return 0
