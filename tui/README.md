@@ -427,3 +427,9 @@ replaced by a live ADB/socket backend without touching the layout.
   showed 133–168 real click/phase glitches (fine crackles, ~149 ms spacing) with 0 silence gaps while
   AIMP/MusicPlayer/Nocturne had 5–14 clicks per run; compare_runs shows `clk`, analyze_run reports
   `tapClickMatches`. Phase 3 report: `~/Documents/AI_output/261227-heckler-phase3-report.pdf`.
+
+- Tone file format (TUI 2.9.16): default test tone is now **48 kHz mono** (was 22.05 kHz). Reason:
+  VLC produced 37 fine click events / 22 s (1.68/s) with the 22.05 kHz mono WAV, but only 3 / 22 s
+  (44.1 kHz) and 4 / 22 s (48 kHz) — VLC's low-rate mono resampling crackles, while AIMP, MusicPlayer
+  and Nocturne handled 22.05 kHz cleanly. `_ensure_tone_file` skips the push when the remote file
+  size already matches.

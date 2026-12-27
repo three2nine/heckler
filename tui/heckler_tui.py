@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.9.15"
+TUI_VERSION = "2.9.16"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -1537,7 +1537,7 @@ class AudioAppPoller:
 
 TONE_FREQ_HZ = 440.0
 TONE_SECONDS = 180.0
-TONE_RATE = 22050
+TONE_RATE = 48000
 TONE_REMOTE = "/sdcard/Music/heckler-440hz-tone.wav"
 PERFETTO_CFG_REMOTE = "/data/local/tmp/heckler-perfetto.cfg"
 PERFETTO_TRACE_DIR = "/data/misc/perfetto-traces"
@@ -6340,16 +6340,30 @@ class AppState:
         return "sent"
 
     def _ensure_tone_file(self) -> str:
-        """Generate the 440 Hz test tone WAV on the host and push it to the phone."""
+        """Generate the 440 Hz test tone WAV on the host and push it to the phone.
+
+        48 kHz mono (standard rate; VLC's 22.05 kHz mono resampling produced fine click
+        artifacts, see detection tests). Skip re-pushing when the remote size already matches.
+        """
         if not self.live or self.backend is None:
             raise RuntimeError("not connected")
-        data = build_tone_wav()
-        self.backend.push_bytes(data, TONE_REMOTE)
+        cycles = max(1, int(round(TONE_FREQ_HZ * TONE_SECONDS)))
+        frames = int(round(cycles * TONE_RATE / TONE_FREQ_HZ))
+        expected = 44 + frames * 2
+        remote_size = 0
         try:
-            self.backend.shell(["am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
-                                "-d", "file://" + TONE_REMOTE], timeout=5.0)
+            out = self.backend.shell(["sh", "-c", f"stat -c %s {TONE_REMOTE} 2>/dev/null || echo 0"], timeout=4.0)
+            remote_size = int((out or "0").strip().splitlines()[-1] or 0)
         except Exception:
-            pass
+            remote_size = 0
+        if remote_size != expected:
+            data = build_tone_wav()
+            self.backend.push_bytes(data, TONE_REMOTE)
+            try:
+                self.backend.shell(["am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+                                    "-d", "file://" + TONE_REMOTE], timeout=5.0)
+            except Exception:
+                pass
         return TONE_REMOTE
 
     def _tone_media_uri(self) -> str:
