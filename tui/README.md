@@ -397,3 +397,8 @@ replaced by a live ADB/socket backend without touching the layout.
   quality gates (target mismatch, content change, silent capture, missing plugin, trace coverage),
   bounded retries, automatic `analyze_run.py`, consolidated JSON + printed summary. Output dir works
   with `heckler-compare --dir`. Smoke plan (selftest + one Nocturne auto run) passed.
+
+- Suite Nocturne crash/ANR gate (TUI 2.9.10+, suite patch) — `heckler-suite` snapshots existing
+  Nocturne entries from Android dropbox (`data_app_crash` / `data_app_anr` / `data_app_native_crash`)
+  at start, re-checks after every run, marks Nocturne runs invalid if a new crash/ANR appears during
+  the suite and prints the list in the summary.

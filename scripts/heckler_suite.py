@@ -25,6 +25,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -105,6 +106,9 @@ class Suite:
         self.tui_path = tui_path
         self.backend = ht.SshAdbBackend()
         self.results: list[dict] = []
+        self.nocturne_baseline = self.nocturne_health()
+        if self.nocturne_baseline:
+            print(f"health baseline: {len(self.nocturne_baseline)} existing Nocturne crash/ANR dropbox entr(y/ies) ignored", flush=True)
 
     # ---- helpers -------------------------------------------------------
     def pause_all(self) -> None:
@@ -148,6 +152,49 @@ class Suite:
             return json.loads(r.stdout)
         except Exception:
             return {"error": (r.stderr or r.stdout)[-300:]}
+
+    def nocturne_health(self) -> set:
+        """Return {(timestamp, tag, packageVersion)} for Nocturne crash/ANR dropbox entries."""
+        cmd = ("for tag in data_app_crash data_app_anr data_app_native_crash; do "
+               "dumpsys dropbox --print $tag 2>/dev/null; done")
+        try:
+            out = self.backend.shell(["sh", "-c", cmd], timeout=25.0)
+        except Exception:
+            return set()
+        entries = set()
+        lines = (out or "").splitlines()
+        cur = None
+        for ln in lines:
+            m = re.match(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (data_app_\w+) \(([^)]*)\)", ln)
+            if m:
+                cur = [m.group(1), m.group(2), ""]
+                continue
+            if cur is not None:
+                pm = re.match(r"^Process: (\S+)", ln)
+                if pm:
+                    if pm.group(1) == "dev.stefan.nocturne":
+                        entries.add((cur[0], cur[1], ""))
+                    cur = None
+                    continue
+                pk = re.match(r"^Package: (\S+ v\d+ \([^)]*\))", ln)
+                if pk:
+                    cur[2] = pk.group(1)
+        # include version from Package line by rescanning keyed entries
+        if entries:
+            keys = {(e[0], e[1]) for e in entries}
+            cur_key = None
+            for ln in lines:
+                m = re.match(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (data_app_\w+) \(([^)]*)\)", ln)
+                if m:
+                    cur_key = (m.group(1), m.group(2))
+                    continue
+                if cur_key in keys:
+                    pk = re.search(r"\bv\d+ \([^)]*\)", ln)
+                    if ln.startswith("Package: ") and pk:
+                        entries.discard((cur_key[0], cur_key[1], ""))
+                        entries.add((cur_key[0], cur_key[1], pk.group(0)))
+                        cur_key = None
+        return entries
 
     # ---- runners -------------------------------------------------------
     def run_selftest(self, entry: dict) -> dict:
@@ -280,6 +327,12 @@ class Suite:
             "invalidReasons": invalid, "valid": len(invalid) == 0, "ok": True,
             "runDir": str(rdir),
         }
+        new_crashes = sorted(self.nocturne_health() - self.nocturne_baseline)
+        if new_crashes:
+            rec["nocturneCrashAnr"] = [f"{a} {b} {c}".strip() for a, b, c in new_crashes]
+            if app == "dev.stefan.nocturne":
+                rec["invalidReasons"].append("Nocturne crash/ANR recorded during suite")
+                rec["valid"] = False
         need_trace = trace_on or bool(entry.get("analyze", False)) or (gaps > 0 and trace_on)
         if need_trace and (self.pull_trace(run_id, rdir / "perfetto.pftrace") or (rdir / "perfetto.pftrace").is_file()):
             an = self.analyzer(rdir)
@@ -360,6 +413,9 @@ class Suite:
                   f"thr={r.get('threshold')} hint={hints} {tag}")
             if not r.get("valid"):
                 print("      reasons:", "; ".join(r.get("invalidReasons") or []))
+        new_crashes = sorted(self.nocturne_health() - self.nocturne_baseline)
+        print(f"  Nocturne crash/ANR dropbox since baseline: {len(new_crashes)}" +
+              (" — " + "; ".join(f"{a} {b} {c}".strip() for a, b, c in new_crashes) if new_crashes else ""))
         valid = [r for r in self.results if r.get("type") != "selftest" and r.get("valid")]
         print(f"  totals: {len(valid)} valid auto runs, "
               f"{len([r for r in self.results if r.get('type') != 'selftest' and not r.get('valid')])} invalid, "
