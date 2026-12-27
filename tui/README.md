@@ -413,3 +413,11 @@ replaced by a live ADB/socket backend without touching the layout.
   in at load time (no app-specific packages in TUI code). Installer places `config.default.json`
   in `~/.local/share/heckler/`.
 - `analyze_run.py` lists TUI tap ground truth (`space`) near each gap as `tapsNear` evidence.
+
+- Reliable tap input (agent 1.6.5 / TUI 2.9.14) — `heckler-tap` (`scripts/tap_listener.py`, installed
+  in `~/.local/bin`): run in its own terminal; SPACE = tap, q = quit. It bypasses the TUI's shared adb
+  lock, timestamps the keypress immediately, calibrates the phone↔host clock offset via the agent
+  `time` command, and sends `tap_wall_ms` with each tap. Agent maps it to the run clock for event
+  tMs/wallMs, AutoController attribution and the 350 ms debounce (no arrival-time drift under CPU
+  stress). Logs to `~/.local/share/heckler/taps-*.jsonl`. Use this instead of the TUI space key for
+  accurate listening passes.
