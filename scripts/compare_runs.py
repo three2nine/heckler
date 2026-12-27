@@ -272,6 +272,30 @@ def print_table(rows: list[dict]) -> None:
             print(f"  ⚠ content changed mid-run (title changed; results not comparable): {', '.join(changed)}")
 
 
+def suite_run_status(root: Path) -> tuple[set[str], set[str]]:
+    """Read suite-*.json files in root: (valid_run_ids, invalid_run_ids)."""
+    valid: set[str] = set()
+    invalid: set[str] = set()
+    if not root.exists() or not root.is_dir():
+        return valid, invalid
+    for f in sorted(root.glob("suite-*.json")):
+        try:
+            d = json.loads(f.read_text())
+        except Exception:
+            continue
+        for r in d.get("results") or []:
+            rid = str(r.get("runId") or "")
+            if not rid:
+                continue
+            if r.get("valid"):
+                valid.add(rid)
+                invalid.discard(rid)
+            elif r.get("type") == "auto":
+                invalid.add(rid)
+    invalid -= valid
+    return valid, invalid
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Compare heckler runs per app and protocol")
     src = ap.add_mutually_exclusive_group()
@@ -288,7 +312,17 @@ def main() -> int:
     if not reports:
         print("no reports found", file=sys.stderr)
         return 1
+    skipped_invalid = 0
+    if not args.adb:
+        root = args.dir or Path.cwd()
+        valid_ids, invalid_ids = suite_run_status(root if root.is_dir() else root.parent)
+        if invalid_ids:
+            before_n = len(reports)
+            reports = [r for r in reports if str(r.get("runId") or "") not in invalid_ids]
+            skipped_invalid = before_n - len(reports)
     rows = [row_from_report(r) for r in reports]
+    if skipped_invalid and not args.json:
+        print(f"note: skipped {skipped_invalid} run(s) marked invalid by heckler-suite")
     if args.json:
         print(json.dumps(rows, indent=1))
     else:
