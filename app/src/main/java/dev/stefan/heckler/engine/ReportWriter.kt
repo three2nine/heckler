@@ -146,6 +146,7 @@ object ReportWriter {
         .put("comboLevels", JSONArray(g.comboLevels.map { round1(it) }))
         .put("trialNo", g.trialNo)
         .put("wallMs", g.wallMs).put("startWallMs", g.startWallMs)
+        .put("micro", g.micro).put("relDropDb", round1(g.relDropDb))
         .put("monoStartMs", g.monoStartMs).put("monoEndMs", g.monoEndMs)
 
     private fun jsonLevel(o: JSONObject, key: String): String {
@@ -367,6 +368,8 @@ object ReportWriter {
         // Comparison summary block (protocol equalisation): gap metrics, taps and threshold per stressor.
         val activeTaps = a.events.count { !it.undone }
         val gapCount = a.gaps.size
+        val microGapCount = a.gaps.count { it.micro }
+        val microGapMinMs = a.gaps.filter { it.micro }.minOfOrNull { it.durationMs } ?: 0L
         val gapTotalMs = a.gaps.sumOf { it.durationMs }
         val gapLongestMs = a.gaps.maxOfOrNull { it.durationMs } ?: 0L
         val gapsPerMin = if (a.durationMs > 0L) round2((gapCount * 60000.0 / a.durationMs).toFloat()) else 0.0
@@ -409,6 +412,8 @@ object ReportWriter {
         }
         val summary = JSONObject()
             .put("gapCount", gapCount)
+            .put("microGapCount", microGapCount)
+            .put("microGapMinMs", microGapMinMs)
             .put("gapTotalMs", gapTotalMs)
             .put("gapLongestMs", gapLongestMs)
             .put("gapsPerMin", gapsPerMin)
@@ -424,7 +429,7 @@ object ReportWriter {
         summary.put("pluginSummary", pluginLine)
         // protocol fingerprint: identical profiles group together in cross-run comparisons
         val effAuto = a.autoConfig
-        val profile = if (effAuto != null) {
+        val baseProfile = if (effAuto != null) {
             "stressors=${effAuto.enabledStressors.sorted().joinToString("+")} baseline=${effAuto.baselineSec}s ramp=${cleanNumber(effAuto.rampSec)}s " +
                 "dwell=${effAuto.dwellSec}s hold=${effAuto.stairHoldSec}s soak=${effAuto.soakSec}s budget=${effAuto.budgetMin}min " +
                 "screen=${cleanNumber(effAuto.screeningLevel)}% levels=${effAuto.stairLevels.joinToString("/") { cleanNumber(it) }} " +
@@ -433,6 +438,9 @@ object ReportWriter {
             val mods = a.manualConfig?.filter { it.value.enabled && it.value.intensity > 0f }?.map { "${it.key}=${cleanNumber(it.value.intensity)}%" }?.sorted()?.joinToString(",") ?: ""
             "manual $mods"
         } else "unknown"
+        // v2 detector changes sensitivity (2 ms micro-dropouts); keep it in the protocol fingerprint
+        // so runs from different detector versions are never grouped together.
+        val profile = baseProfile + " detector=" + dev.stefan.heckler.capture.AudioGapDetector.VERSION
         val protocolId = profile.hashCode().toUInt().toString(16)
         summary.put("protocolId", protocolId).put("protocolProfile", profile)
         if (a.autoOptions != AutoOptions() && effAuto != null) {
@@ -443,6 +451,9 @@ object ReportWriter {
         o.put("runContext", a.runContext)
         o.put("osCounters", a.osCounters)
         o.put("gapAnalysis", a.gapAnalysis.toJson())
+        o.put("gapDetector", JSONObject().put("version", dev.stefan.heckler.capture.AudioGapDetector.VERSION)
+            .put("hopMs", 0.25).put("windowMs", 0.5).put("relDropDb", 16).put("minDetectMs", 1)
+            .put("minGapMs", 20).put("absFloorDbfs", -60))
         o.put("pluginTelemetry", a.pluginTelemetry.length().let { if (it == 0) JSONObject().put("available", false) else a.pluginTelemetry })
         o.put("rawTelemetry", JSONObject().put("samples", a.samples.size).put("rateHz", 1)
             .put("files", JSONArray(listOf("runs/${a.runId}/telemetry.jsonl", "runs/${a.runId}/telemetry.csv", "runs/${a.runId}/events.jsonl", "runs/${a.runId}/events.csv", "runs/${a.runId}/probes.jsonl", "runs/${a.runId}/os_counters.jsonl"))))
@@ -491,7 +502,7 @@ object ReportWriter {
         val summary = r.optJSONObject("summary")
         if (summary != null) {
             sb.append("summary\n")
-            sb.append("objective gaps ${summary.optInt("gapCount")} · total ${summary.optLong("gapTotalMs")} ms · longest ${summary.optLong("gapLongestMs")} ms · ${summary.optDouble("gapsPerMin", 0.0)}/min · taps ${summary.optInt("taps")} · capture: ${summary.optString("captureState")}\n")
+            sb.append("objective gaps ${summary.optInt("gapCount")} (micro <20 ms: ${summary.optInt("microGapCount")}) · total ${summary.optLong("gapTotalMs")} ms · longest ${summary.optLong("gapLongestMs")} ms · ${summary.optDouble("gapsPerMin", 0.0)}/min · taps ${summary.optInt("taps")} · capture: ${summary.optString("captureState")}\n")
             val ths = summary.optJSONArray("thresholds") ?: JSONArray()
             if (ths.length() > 0) {
                 val parts = ArrayList<String>()

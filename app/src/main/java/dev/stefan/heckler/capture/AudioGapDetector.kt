@@ -6,6 +6,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
+import android.media.AudioTimestamp
 import android.media.projection.MediaProjection
 import android.os.Handler
 import android.os.Looper
@@ -18,10 +19,12 @@ import kotlin.math.sqrt
  * MediaProjection + AudioPlaybackCapture (API 29+, user consent + RECORD_AUDIO) and detects
  * silence gaps in the captured stream on the same monotonic clock as heckler's events.
  *
- * Heuristic: a gap starts after >= 30 ms of quiet (< -45 dBFS) following detected audio and ends
- * when sound returns; gaps of >= 20 ms are reported (10 ms analysis frames). This is a tap-free
- * helper and never replaces the listener's tap. When capture is unavailable or silent it reports
- * that state and heckler simply stays in tap-only detection.
+ * v2 (1 ms relative detector): PCM is analysed in 1 ms sub-frames (48 stereo frames). A frame is
+ * quiet when it drops >= 16 dB below a rolling reference level (fast attack / slow decay) and below
+ * the -60 dBFS digital floor. Quiet runs lasting >= 2 ms are reported as micro-dropouts
+ * (2-19 ms) or gaps (>= 20 ms, capped at 8 s). Timestamps are derived from AudioRecord frame
+ * position + AudioTimestamp (BOOTTIME, same clock as elapsedRealtime), not from read-return wall clock, so CPU scheduling
+ * jitter does not distort gap times. This is a tap-free helper and never replaces the listener's tap.
  */
 class AudioGapDetector(
     private val ctx: Context,
@@ -32,7 +35,8 @@ class AudioGapDetector(
         fun onState(state: String)
         fun onLevel(dbfs: Float?)
         fun onGapStart(monoMs: Long)
-        fun onGapEnd(startMonoMs: Long, endMonoMs: Long, durationMs: Long, minDbfs: Float)
+        fun onGapEnd(startMonoMs: Long, endMonoMs: Long, durationMs: Long, minDbfs: Float,
+                     micro: Boolean, relDropDb: Float)
     }
 
     @Volatile private var running = false
@@ -51,10 +55,24 @@ class AudioGapDetector(
 
     companion object {
         private const val SAMPLE_RATE = 48000
-        private const val QUIET_DBFS = -45f
-        private const val GAP_START_MS = 30L
+        private const val FRAMES_PER_MS = SAMPLE_RATE / 1000          // 48 stereo frames
+        private const val SHORTS_PER_MS = FRAMES_PER_MS * 2          // 96 shorts
+        private const val READ_MS = 10
+        private const val READ_SHORTS = SHORTS_PER_MS * READ_MS      // 960 shorts
+        private const val SUB_MS = 0.25                               // hop between envelope windows
+        private const val HOP_FRAMES = 12                            // 0.25 ms at 48 kHz
+        private const val HOP_SHORTS = HOP_FRAMES * 2                // stereo shorts per hop
+        private const val WIN_SHORTS = SHORTS_PER_MS / 2             // 0.5 ms peak envelope window
+        private const val QUIET_DBFS = -45f                          // arm / no-output threshold
+        private const val ABS_FLOOR_DBFS = -60f                      // relative gap floor
+        private const val REL_DROP_DB = 16f                          // drop below rolling reference
+        private const val MIN_REF_DBFS = -55f
+        private const val REF_ATTACK = 0.2f
+        private const val REF_DECAY = 0.01f
+        private const val MIN_MICRO_MS = 0.75                        // catches >=1 ms dropouts
         private const val MIN_GAP_REPORT_MS = 20L
         private const val MAX_GAP_MS = 8000L
+        const val VERSION = "0.25ms-rel-v3"
     }
 
     @SuppressLint("MissingPermission")
@@ -139,18 +157,26 @@ class AudioGapDetector(
                 return
             }
             listener.onState("listening")
-            val frameSamples = SAMPLE_RATE / 100 * 2 // 10 ms stereo
-            val buf = ShortArray(frameSamples)
+            val buf = ShortArray(READ_SHORTS)
+            val carry = ShortArray(WIN_SHORTS)
+            val work = ShortArray(WIN_SHORTS + READ_SHORTS)
+            val ts = AudioTimestamp()
+            var framesRead = 0L
+            var anchorFrame = 0L
+            var anchorMonoMs = SystemClock.elapsedRealtime().toDouble()
             val streamStartMono = SystemClock.elapsedRealtime()
             var sawSound = false
             var noOutputReported = false
             var silentReported = false
             var silenceCapped = false
-            var lastLoudMono = 0L
+            var lastLoudEndMs = 0.0
             var inGap = false
-            var gapStartMono = 0L
+            var gapStartMs = 0.0
             var gapMinDbfs = 0f
+            var gapRefDb = -120f
+            var refDb: Float? = null
             var levelTick = 0
+
             while (running) {
                 val n = rec.read(buf, 0, buf.size)
                 if (n <= 0) {
@@ -160,61 +186,111 @@ class AudioGapDetector(
                     }
                     continue
                 }
-                var sum = 0.0
-                for (i in 0 until n) {
-                    val v = buf[i].toDouble()
-                    sum += v * v
+                val chunkFrames = n / 2
+                // AudioRecord frame position + BOOTTIME timestamp (same clock as elapsedRealtime).
+                if (rec.getTimestamp(ts, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS) {
+                    var f = ts.framePosition.toLong() and 0xffffffffL
+                    val hi = framesRead + 0x80000000L
+                    val lo = framesRead - 0x80000000L
+                    while (f > hi) f -= 0x100000000L
+                    while (f < lo) f += 0x100000000L
+                    if (f - framesRead in -SAMPLE_RATE.toLong()..SAMPLE_RATE.toLong()) {
+                        anchorFrame = f
+                        anchorMonoMs = ts.nanoTime / 1_000_000.0
+                    }
                 }
-                val rms = sqrt(sum / n)
-                val dbfs = if (rms > 0) (20.0 * log10(rms / 32768.0)).toFloat().coerceIn(-120f, 0f) else -120f
-                levelTick++
-                if (levelTick % 3 == 0) listener.onLevel(dbfs)
-                val monoMs = SystemClock.elapsedRealtime()
-                val loud = dbfs > QUIET_DBFS
-                if (loud) {
-                    sawSound = true
-                    if (noOutputReported || silentReported) {
-                        noOutputReported = false
-                        silentReported = false
-                        if (running) listener.onState("listening")
+                System.arraycopy(carry, 0, work, 0, WIN_SHORTS)
+                System.arraycopy(buf, 0, work, WIN_SHORTS, n)
+                val hops = n / HOP_SHORTS
+                for (h in 0 until hops) {
+                    val winEnd = WIN_SHORTS + (h + 1) * HOP_SHORTS
+                    var peak = 0
+                    for (j in winEnd - WIN_SHORTS until winEnd) {
+                        val v = if (work[j] < 0) -work[j].toInt() else work[j].toInt()
+                        if (v > peak) peak = v
                     }
-                    silenceCapped = false
-                    if (inGap) {
-                        inGap = false
-                        val dur = (monoMs - gapStartMono).coerceAtLeast(0L)
-                        if (dur >= MIN_GAP_REPORT_MS) {
-                            listener.onGapEnd(gapStartMono, monoMs, dur, gapMinDbfs)
-                        }
-                    }
-                    lastLoudMono = monoMs
-                } else {
-                    if (!inGap) {
-                        if (sawSound && !silenceCapped && monoMs - lastLoudMono >= GAP_START_MS) {
-                            inGap = true
-                            gapStartMono = lastLoudMono
-                            gapMinDbfs = dbfs
-                            listener.onGapStart(gapStartMono)
-                        }
+                    val db = if (peak > 0) (20.0 * log10(peak / 32768.0)).toFloat().coerceIn(-120f, 0f) else -120f
+                    val endFrame = framesRead + (h + 1).toLong() * HOP_FRAMES
+                    val monoEnd = anchorMonoMs + (endFrame - anchorFrame) * 1000.0 / SAMPLE_RATE
+                    val monoNow = monoEnd.toLong()
+                    levelTick++
+                    if (levelTick % 120 == 0) listener.onLevel(db)
+
+                    val ref = refDb
+                    val quiet = if (!sawSound || ref == null) {
+                        db < QUIET_DBFS
                     } else {
-                        if (dbfs < gapMinDbfs) gapMinDbfs = dbfs
-                        if (monoMs - gapStartMono >= MAX_GAP_MS) {
-                            // Close one capped record; do not immediately start a new 8 s pseudo-gap
-                            // for the same ongoing silence. Only sound returning re-arms detection.
+                        db < maxOf(ABS_FLOOR_DBFS, ref - REL_DROP_DB)
+                    }
+                    if (!quiet) {
+                        if (db >= MIN_REF_DBFS) {
+                            val r = refDb
+                            refDb = when {
+                                r == null -> db
+                                db > r -> r + (db - r) * REF_ATTACK
+                                else -> r + (db - r) * REF_DECAY
+                            }
+                        }
+                        if (!sawSound && db > QUIET_DBFS) {
+                            sawSound = true
+                            if (noOutputReported || silentReported) {
+                                noOutputReported = false
+                                silentReported = false
+                                if (running) listener.onState("listening")
+                            }
+                        }
+                        if (inGap) {
                             inGap = false
-                            silenceCapped = true
-                            val end = monoMs
-                            listener.onGapEnd(gapStartMono, end, end - gapStartMono, gapMinDbfs)
+                            val durD = (monoEnd - gapStartMs).coerceAtLeast(0.0)
+                            if (durD >= MIN_MICRO_MS) {
+                                val startMs = Math.round(gapStartMs)
+                                val endMs = Math.round(monoEnd)
+                                val durMs = Math.round(durD).coerceAtLeast(1L)
+                                val relDrop = (gapRefDb - gapMinDbfs).coerceAtLeast(0f)
+                                listener.onGapEnd(startMs, endMs, durMs, gapMinDbfs, durMs < MIN_GAP_REPORT_MS, relDrop)
+                            }
+                        }
+                        silenceCapped = false
+                        lastLoudEndMs = monoEnd
+                    } else {
+                        if (sawSound && !silenceCapped) {
+                            if (!inGap) {
+                                val durD = (monoEnd - lastLoudEndMs).coerceAtLeast(0.0)
+                                if (durD >= MIN_MICRO_MS) {
+                                    inGap = true
+                                    gapStartMs = lastLoudEndMs
+                                    gapMinDbfs = db
+                                    gapRefDb = refDb ?: -120f
+                                    listener.onGapStart(Math.round(gapStartMs))
+                                }
+                            } else {
+                                if (db < gapMinDbfs) gapMinDbfs = db
+                                val durD = monoEnd - gapStartMs
+                                if (durD >= MAX_GAP_MS) {
+                                    val minDb = gapMinDbfs
+                                    val relDrop = (gapRefDb - minDb).coerceAtLeast(0f)
+                                    inGap = false
+                                    silenceCapped = true
+                                    val startMs = Math.round(gapStartMs)
+                                    val endMs = Math.round(monoEnd)
+                                    val durMs = Math.round(durD).coerceAtLeast(1L)
+                                    listener.onGapEnd(startMs, endMs, durMs, minDb, false, relDrop)
+                                }
+                            }
                         }
                     }
-                    if (!sawSound && !noOutputReported && monoMs - streamStartMono > 5000L) {
+                    if (!sawSound && !noOutputReported && monoNow - streamStartMono > 5000L) {
                         noOutputReported = true
                         if (running) listener.onState("listening — no media output captured yet")
                     }
-                    if (sawSound && !silentReported && monoMs - lastLoudMono > 6000L) {
+                    if (sawSound && !silentReported && monoNow - lastLoudEndMs.toLong() > 6000L) {
                         silentReported = true
                         if (running) listener.onState("listening — media output is silent")
                     }
                 }
+                // keep the last 1 ms of PCM as the sliding-window carry
+                System.arraycopy(work, WIN_SHORTS + n - WIN_SHORTS, carry, 0, WIN_SHORTS)
+                framesRead += chunkFrames.toLong()
             }
         } catch (e: SecurityException) {
             listener.onState("unavailable: capture permission denied")

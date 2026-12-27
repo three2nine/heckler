@@ -300,7 +300,10 @@ data class GapRecord(
     // Absolute clocks for persistence/alignment (monotonic elapsedRealtime ms + wall clock ms).
     val monoStartMs: Long = 0L,
     val monoEndMs: Long = 0L,
-    val startWallMs: Long = 0L
+    val startWallMs: Long = 0L,
+    // v2 detector: micro-dropout (2-19 ms) vs regular gap (>=20 ms) and drop below rolling reference.
+    val micro: Boolean = false,
+    val relDropDb: Float = 0f
 )
 
 data class EventRecord(

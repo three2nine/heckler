@@ -369,3 +369,14 @@ replaced by a live ADB/socket backend without touching the layout.
 - Redraw throttle (TUI 2.9.8) — full-screen frames are redrawn on key/state changes immediately,
   otherwise at most 4 fps during an active run / command mode and 2 fps in monitor/idle (previously
   every 60 ms unconditionally, which kept iTerm2's Metal renderer at high CPU).
+
+- Fine-grained gap detector v3 (heckler-agent 1.6.0) — 0.25 ms hop / 0.5 ms peak envelope over
+  48 kHz stereo capture, relative threshold 16 dB below a rolling reference, audio timestamps from
+  `AudioRecord` frame position + BOOTTIME. Reports **micro-dropouts** (1–19 ms, `micro=true` in
+  `objectiveGaps` / `monitor_log.jsonl`) separately from regular gaps (≥20 ms); both feed gap
+  evaluation. Detector version is part of `summary.protocolProfile` / `protocolId`, so runs from
+  different detector versions never group together. `gapDetector` in the report records parameters.
+- `scripts/detector_selftest.py` (installed as `heckler-selftest`) — generates `heckler-calib.wav`
+  with programmed 2/5/10/20/40/100/300 ms silences every 6 s, plays it via the active app, captures
+  in monitor mode (no stress) and verifies all dropout classes are detected. Last check: PASS
+  (11 cycles × 7 sizes, including 2 ms 12/12).

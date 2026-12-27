@@ -63,6 +63,8 @@ object MonitorLog {
         .put("combo", JSONArray(g.combo))
         .put("comboLevels", JSONArray(g.comboLevels.map { round1(it) }))
         .put("trialNo", g.trialNo)
+        .put("micro", g.micro)
+        .put("relDropDb", round1(g.relDropDb))
         .put("intensities", JSONObject().also { j -> g.intensities.forEach { (k, v) -> j.put(k, round1(v)) } })
         .toString()
 

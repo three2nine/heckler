@@ -1605,6 +1605,7 @@ object Engine {
             .put("comboLevels", JSONArray(g.comboLevels.map { round1(it) }))
             .put("trialNo", g.trialNo)
             .put("monoStartMs", g.monoStartMs).put("monoEndMs", g.monoEndMs).put("startWallMs", g.startWallMs)
+            .put("micro", g.micro).put("relDropDb", round1(g.relDropDb))
         // Keep run gaps and monitor-epoch gaps strictly separate: while a monitor capture is
         // active outside a run, expose the monitor list; otherwise expose the run's (or last run's)
         // gaps. Both use different time bases and must never be mixed in one list.
@@ -1907,7 +1908,8 @@ object Engine {
                         }
                     }
 
-                    override fun onGapEnd(startMonoMs: Long, endMonoMs: Long, durationMs: Long, minDbfs: Float) {
+                    override fun onGapEnd(startMonoMs: Long, endMonoMs: Long, durationMs: Long, minDbfs: Float,
+                                          micro: Boolean, relDropDb: Float) {
                         val t = SystemClock.elapsedRealtime()
                         val wallEnd = System.currentTimeMillis()
                         synchronized(lock) {
@@ -1938,12 +1940,14 @@ object Engine {
                                     trialNo = ctx.trialNo,
                                     monoStartMs = startMonoMs,
                                     monoEndMs = endMonoMs,
-                                    startWallMs = wallStart
+                                    startWallMs = wallStart,
+                                    micro = micro,
+                                    relDropDb = relDropDb
                                 )
                                 monitorGaps.add(rec)
                                 while (monitorGaps.size > 200) monitorGaps.removeAt(0)
                                 MonitorLog.appendGap(appCtx, rec)
-                                Log.i(TAG, "objective gap (monitor) #${rec.id} at ${startRel}ms lasting ${durationMs}ms (min ${"%.1f".format(minDbfs)} dBFS)")
+                                Log.i(TAG, "objective ${if (micro) "micro-dropout" else "gap"} (monitor) #${rec.id} at ${startRel}ms lasting ${durationMs}ms (min ${"%.1f".format(minDbfs)} dBFS, drop ${"%.1f".format(relDropDb)} dB)")
                                 // flush live state now instead of waiting up to 5 s for the idle state write
                                 publishUi(t)
                                 writeStateFile(t)
@@ -1970,10 +1974,12 @@ object Engine {
                                 trialNo = ctx.trialNo,
                                 monoStartMs = startMonoMs,
                                 monoEndMs = endMonoMs,
-                                startWallMs = wallStart
+                                startWallMs = wallStart,
+                                micro = micro,
+                                relDropDb = relDropDb
                             )
                             gaps.add(rec)
-                            Log.i(TAG, "objective gap #${rec.id} at ${startMs}ms lasting ${durationMs}ms (min ${"%.1f".format(minDbfs)} dBFS) phase='${rec.phaseText}'")
+                            Log.i(TAG, "objective ${if (micro) "micro-dropout" else "gap"} #${rec.id} at ${startMs}ms lasting ${durationMs}ms (min ${"%.1f".format(minDbfs)} dBFS, drop ${"%.1f".format(relDropDb)} dB) phase='${rec.phaseText}'")
                         }
                     }
                 })
