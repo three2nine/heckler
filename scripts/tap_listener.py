@@ -45,6 +45,9 @@ def load_tui(path: str):
         if c and os.path.isfile(c):
             try:
                 spec = importlib.util.spec_from_file_location("ht", c)
+                if spec is None or spec.loader is None:
+                    loader = importlib.machinery.SourceFileLoader("ht", c)
+                    spec = importlib.util.spec_from_loader("ht", loader)
                 mod = importlib.util.module_from_spec(spec)
                 sys.modules["ht"] = mod
                 spec.loader.exec_module(mod)
