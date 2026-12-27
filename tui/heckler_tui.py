@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.9.5"
+TUI_VERSION = "2.9.6"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -5329,6 +5329,7 @@ HELP_SECTIONS = [
         ("p", "live mode only: toggle PROBE view (plugin telemetry / preflight status)"),
         ("preflight / check", "command line: run the plugin preflight check without starting"),
         ("trace on|off", "command line: opt-in Perfetto trace (sched + audio) during the next run"),
+        ("content tone|file", "command line: 440 Hz tone loop, or a MediaStore audio file by query (e.g. 'content file ruhe/defect 4')"),
         ("s  s", "stop the run (second press within 2 s confirms)"),
         ("r", "restart the demo after it has finished"),
         ("p", "pause / resume the demo simulation"),
@@ -5719,6 +5720,10 @@ class AppState:
         self.auto_profile: dict = {}
         self.content_kind: str = "music"
         self.content_label: str = ""
+        self.content_uri: str = ""
+        self.content_path: str = ""
+        self.content_mime: str = ""
+        self.content_title: str = ""
         self.perfetto_enabled: bool = False
         self.perfetto_pid: str = ""
         self.perfetto_trace: str = ""
@@ -6283,6 +6288,76 @@ class AppState:
             return ""
         m = re.search(r"_id=(\d+)", out or "")
         return f"content://media/external/audio/media/{m.group(1)}" if m else ""
+
+    def _resolve_media_file(self, query: str) -> dict:
+        """Resolve a MediaStore audio file by tokens (folder/title tokens ANDed).
+
+        Example: 'ruhe/defect 4' matches relative_path containing Ruhe and display name
+        containing Defect and 4.
+        """
+        if self.backend is None:
+            raise RuntimeError("not connected")
+        toks = [t for t in re.split(r"[^0-9A-Za-z]+", query) if t]
+        if not toks:
+            raise RuntimeError("empty query")
+        where_parts = []
+        for t in toks[:6]:
+            esc = t.replace("'", "")
+            where_parts.append(
+                f"(relative_path LIKE '%{esc}%' OR _display_name LIKE '%{esc}%' OR title LIKE '%{esc}%')")
+        out = self.backend.shell(
+            ["content", "query", "--uri", "content://media/external/audio/media",
+             "--projection", "_id:_display_name:title:duration:mime_type:_data:relative_path",
+             "--where", " AND ".join(where_parts)], timeout=10.0)
+        for ln in (out or "").splitlines():
+            if not ln.startswith("Row:"):
+                continue
+            m = re.search(
+                r"_id=(\d+), _display_name=(.*?), title=(.*?), duration=(\d+), mime_type=(.*?), _data=(.*?), relative_path=(.*)$",
+                ln)
+            if not m:
+                continue
+            return {
+                "id": m.group(1),
+                "displayName": m.group(2),
+                "title": m.group(3),
+                "durationMs": int(m.group(4)),
+                "mime": m.group(5) or "audio/*",
+                "path": m.group(6),
+                "relativePath": m.group(7),
+                "uri": f"content://media/external/audio/media/{m.group(1)}",
+            }
+        raise RuntimeError(f"no audio file matches '{query}'")
+
+    def _start_file_playback(self) -> str:
+        """Start the resolved MediaStore file in the active audio app (plugin file cmd or VIEW)."""
+        backend = self.backend
+        if backend is None:
+            return ""
+        pkg = str(getattr(self.demo, "active_audio_pkg", "") or "").strip()
+        if not pkg:
+            return "no active audio app detected"
+        if not self.content_uri or not self.content_path:
+            return "no file resolved"
+        mime = self.content_mime or "audio/*"
+        plugin_pkg = getattr(backend, "plugin_package", "dev.stefan.nocturne") or "dev.stefan.nocturne"
+        if pkg == plugin_pkg:
+            try:
+                res = backend.plugin_control(
+                    "file", extras={"path": self.content_path, "title": self.content_title})
+            except Exception as e:
+                res = f"error: {e}"
+            return f"{pkg} plugin → {res}"
+        try:
+            out = backend.shell(
+                ["am", "start", "-a", "android.intent.action.VIEW", "-d", self.content_uri,
+                 "-t", mime, "--grant-read-uri-permission", pkg], timeout=8.0)
+        except Exception as e:
+            return f"{pkg}: file launch failed: {e}"
+        bad = "Error" in out or "Exception" in out or "does not exist" in out
+        if bad:
+            return f"{pkg}: file launch failed: {' '.join(out.split())[:90]}"
+        return f"{pkg}: file play requested"
 
     def _start_tone_playback(self) -> str:
         """Start the tone in the active audio app: plugin tone command or generic VIEW intent."""
@@ -6903,9 +6978,13 @@ class AppState:
                 toks = arg.split(maxsplit=1)
                 kind = toks[0].lower() if toks else ""
                 label = toks[1].strip() if len(toks) > 1 else ""
-                if kind in ("music", "tone", "other", "unknown"):
+                if kind in ("music", "tone", "file", "other", "unknown"):
                     self.content_kind = kind
                     self.content_label = label
+                    self.content_uri = ""
+                    self.content_path = ""
+                    self.content_mime = ""
+                    self.content_title = ""
                     auto_now = ""
                     if kind == "tone":
                         try:
@@ -6919,6 +6998,21 @@ class AppState:
                         except Exception as e:
                             self.set_msg(f"tone file failed: {e}")
                         return
+                    if kind == "file":
+                        try:
+                            meta = self._resolve_media_file(label)
+                        except Exception as e:
+                            self.set_msg(f"file resolve failed: {e}")
+                            return
+                        self.content_uri = meta["uri"]
+                        self.content_path = meta["path"]
+                        self.content_mime = meta["mime"]
+                        self.content_title = meta["title"] or meta["displayName"]
+                        self.content_label = meta["displayName"]
+                        res = self._start_file_playback()
+                        dur_s = int(meta["durationMs"] / 1000)
+                        self.set_msg(f"content = file · {meta['displayName']} ({dur_s}s) — {res}")
+                        return
                     if not label:
                         t = str(getattr(demo, "active_audio_title", "") or "").strip()
                         a = str(getattr(demo, "active_audio_artist", "") or "").strip()
@@ -6926,7 +7020,7 @@ class AppState:
                             auto_now = t + (f" — {a}" if a else "")
                     self.set_msg(f"content = {kind} · {label or auto_now or '(label auto from now playing)'}")
                 else:
-                    self.set_msg("usage: content music|tone|other|unknown [label] (empty label = auto from now playing)")
+                    self.set_msg("usage: content music|tone|file|other|unknown [label|query] (empty label = auto from now playing)")
                 return
             if cmd in ("trace", "perfetto"):
                 a = arg.strip().lower()
