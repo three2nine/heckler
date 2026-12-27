@@ -421,3 +421,9 @@ replaced by a live ADB/socket backend without touching the layout.
   tMs/wallMs, AutoController attribution and the 350 ms debounce (no arrival-time drift under CPU
   stress). Logs to `~/.local/share/heckler/taps-*.jsonl`. Use this instead of the TUI space key for
   accurate listening passes.
+
+- Listening pass (2026-12-27): heckler-tap + timestamped taps verified (46/59 accepted, 9 correctly skipped,
+  median RTT 211 ms; event wallMs == keypress phone time; human gap→tap lag 504–1060 ms). VLC tone runs
+  showed 133–168 real click/phase glitches (fine crackles, ~149 ms spacing) with 0 silence gaps while
+  AIMP/MusicPlayer/Nocturne had 5–14 clicks per run; compare_runs shows `clk`, analyze_run reports
+  `tapClickMatches`. Phase 3 report: `~/Documents/AI_output/261227-heckler-phase3-report.pdf`.
