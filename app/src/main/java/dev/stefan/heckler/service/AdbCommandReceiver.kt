@@ -69,7 +69,14 @@ class AdbCommandReceiver : BroadcastReceiver() {
                     "stopping"
                 } else "not running"
                 "tap" -> {
-                    val tapWall = if (intent.hasExtra("tap_wall_ms")) intent.getLongExtra("tap_wall_ms", -1L) else -1L
+                    // extras from `am broadcast --es` arrive as strings; accept strings and numeric types
+                    val rawWall = intent.extras?.get("tap_wall_ms")
+                    val tapWall = when (rawWall) {
+                        is Long -> rawWall
+                        is Number -> rawWall.toLong()
+                        is String -> rawWall.trim().toLongOrNull() ?: -1L
+                        else -> -1L
+                    }
                     if (Engine.registerTap(source, tapWall)) "accepted" else "ignored (not running, stopping, or inside the 350 ms double-tap debounce)"
                 }
                 "time" -> System.currentTimeMillis().toString()
