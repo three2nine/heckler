@@ -124,6 +124,7 @@ def main() -> int:
     rd = args.run_dir
     report = json.load(open(os.path.join(rd, "report.json")))
     gaps = report.get("objectiveGaps") or []
+    report_events = [e for e in (report.get("events") or []) if not e.get("undone")]
     plugins = load_jsonl(os.path.join(rd, "probes.jsonl"))
     osc = load_jsonl(os.path.join(rd, "os_counters.jsonl"))
     trace = os.path.join(rd, "perfetto.pftrace")
@@ -213,6 +214,12 @@ def main() -> int:
                         and not is_audio_sys(w["name"])]
             cap_wait = [w for w in waits if name_matches(w["name"], CAPTURE_HINTS)
                         and float(w["dur_ms"]) >= 40.0]
+            gs0 = int(g.get("tStartMs") or 0); ge0 = int(g.get("tEndMs") or gs0)
+            taps_near = [e for e in report_events
+                         if abs(int(e.get("tMs") or 0) - gs0) <= 500 or gs0 <= int(e.get("tMs") or 0) <= ge0]
+            if taps_near:
+                rec["tapsNear"] = [{"tMs": e.get("tMs"), "source": e.get("source"), "phase": e.get("phaseKind")}
+                                   for e in taps_near[:10]]
             pn = rec.get("pluginNear") or {}
             plugin_bad = bool(pn and (0 in pn.get("playing", [1]) or pn.get("underrunsMax", 0) > 0
                                       or pn.get("sinkErrorsMax", 0) > 0))
@@ -248,6 +255,7 @@ def main() -> int:
                 "playerWaits>=40ms": [f"{w['name']}(tid {w['tid']}) {w['dur_ms']}ms R @{w['start_rel_ms']}ms" for w in app_wait if float(w["dur_ms"]) >= 40.0][:5],
                 "pluginBad": plugin_bad,
                 "pluginEventsNear": [f"{e.get('type')} t={e.get('tMs')}ms {e.get('detail')}" for e in rec.get("pluginEventsNear") or []][:5],
+                "tapsNear": [f"tap t={e.get('tMs')}ms source={e.get('source')}" for e in rec.get("tapsNear") or []][:5],
                 "captureWait>=40ms": [f"{w['name']}(tid {w['tid']}) {w['dur_ms']}ms R" for w in cap_wait][:5],
             }
             results.append(rec)
