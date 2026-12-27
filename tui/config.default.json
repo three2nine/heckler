@@ -26,5 +26,85 @@
     "gap_ms": 1000,
     "cold_start": false,
     "reset": "home"
+  },
+  "churn_presets": {
+    "core": [
+      {
+        "label": "ChatGPT",
+        "package": "com.openai.chatgpt"
+      },
+      {
+        "label": "WhatsApp",
+        "package": "com.whatsapp"
+      },
+      {
+        "label": "Opera",
+        "package": "com.opera.browser"
+      },
+      {
+        "label": "Proton Mail",
+        "package": "ch.protonmail.android"
+      },
+      {
+        "label": "Google Photos",
+        "package": "com.google.android.apps.photos"
+      },
+      {
+        "label": "Google Maps",
+        "package": "com.google.android.apps.maps"
+      },
+      {
+        "label": "Google Earth",
+        "package": "com.google.earth"
+      },
+      {
+        "label": "Chrome",
+        "package": "com.android.chrome"
+      },
+      {
+        "label": "Amazon Shopping",
+        "package": "com.amazon.mShop.android.shopping"
+      },
+      {
+        "label": "Dropbox",
+        "package": "com.dropbox.android"
+      },
+      {
+        "label": "FairScan",
+        "package": "org.fairscan.app"
+      },
+      {
+        "label": "Telegram",
+        "package": "org.telegram.messenger"
+      },
+      {
+        "label": "Signal",
+        "package": "org.thoughtcrime.securesms"
+      }
+    ],
+    "observed": [
+      {
+        "label": "ChatGPT",
+        "package": "com.openai.chatgpt"
+      },
+      {
+        "label": "WhatsApp",
+        "package": "com.whatsapp"
+      },
+      {
+        "label": "Opera",
+        "package": "com.opera.browser"
+      },
+      {
+        "label": "Proton Mail",
+        "package": "ch.protonmail.android"
+      }
+    ],
+    "camera": [
+      {
+        "label": "Camera",
+        "intent": "android.media.action.STILL_IMAGE_CAMERA"
+      }
+    ]
   }
 }

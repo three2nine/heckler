@@ -716,6 +716,12 @@ class SshAdbBackend:
         self.host = host or os.environ.get("HECKLER_SSH_HOST", DEFAULT_HOST)
         self.serial = serial if serial is not None else os.environ.get("HECKLER_ADB_SERIAL", "")
         self.package = package
+        self.plugin_package = ""
+        try:
+            self.plugin_package = str(os.environ.get("HECKLER_PLUGIN_PACKAGE")
+                                      or load_config().get("plugin_package") or "")
+        except Exception:
+            pass
         self.label = f"ssh {self.host}"
         self.lock = threading.Lock()
 
@@ -776,11 +782,14 @@ class SshAdbBackend:
             args += extra_args
         return self.shell(args, timeout=8.0).strip()
 
-    def plugin_control(self, cmd: str, plugin_package: str = "dev.stefan.nocturne",
+    def plugin_control(self, cmd: str, plugin_package: str | None = None,
                        extras: dict[str, str] | None = None) -> str:
         """Ask a heckler-plugin inside an app to prepare for a test (play / background off / tone)."""
+        pkg = plugin_package if plugin_package is not None else str(getattr(self, "plugin_package", "") or "")
+        if not pkg:
+            return "ignored: plugin_package not configured (set plugin_package in config.json)"
         args = ["am", "broadcast", "-a", "dev.stefan.heckler.PLUGIN_CONTROL",
-                "-p", plugin_package, "--es", "cmd", cmd]
+                "-p", pkg, "--es", "cmd", cmd]
         for k, v in (extras or {}).items():
             args += ["--es", str(k), str(v)]
         out = self.shell(args, timeout=6.0)
@@ -1051,33 +1060,8 @@ DEFAULT_AUTO = {
     "seed": 0,
 }
 
-APP_CHURN_PRESETS = {
-    # user-observed / common heavy apps, excluding apps that take audio focus or the mic on launch
-    "core": [
-        {"label": "ChatGPT", "package": "com.openai.chatgpt"},
-        {"label": "WhatsApp", "package": "com.whatsapp"},
-        {"label": "Opera", "package": "com.opera.browser"},
-        {"label": "Proton Mail", "package": "ch.protonmail.android"},
-        {"label": "Google Photos", "package": "com.google.android.apps.photos"},
-        {"label": "Google Maps", "package": "com.google.android.apps.maps"},
-        {"label": "Google Earth", "package": "com.google.earth"},
-        {"label": "Chrome", "package": "com.android.chrome"},
-        {"label": "Amazon Shopping", "package": "com.amazon.mShop.android.shopping"},
-        {"label": "Dropbox", "package": "com.dropbox.android"},
-        {"label": "FairScan", "package": "org.fairscan.app"},
-        {"label": "Telegram", "package": "org.telegram.messenger"},
-        {"label": "Signal", "package": "org.thoughtcrime.securesms"},
-    ],
-    "observed": [
-        {"label": "ChatGPT", "package": "com.openai.chatgpt"},
-        {"label": "WhatsApp", "package": "com.whatsapp"},
-        {"label": "Opera", "package": "com.opera.browser"},
-        {"label": "Proton Mail", "package": "ch.protonmail.android"},
-    ],
-    "camera": [
-        {"label": "Camera", "intent": "android.media.action.STILL_IMAGE_CAMERA"},
-    ],
-}
+# Churn presets live in the config (churn_presets); no app-specific packages in code.
+CHURN_PRESETS: dict = {}
 
 # Auto protocol phases in which app churn runs: stress phases only.
 # Baseline, sham control, recovery and ramp-down stay clean so comparisons remain valid.
@@ -1098,9 +1082,10 @@ DEFAULT_CONFIG = {
     "host": DEFAULT_HOST,         # ssh host for transport=ssh
     "serial": "",                 # optional adb -s serial
     "adb_path": "",               # optional explicit adb binary for transport=local
-    "plugin_package": "dev.stefan.nocturne",  # app package that hosts heckler-plugin (control broadcasts)
+    "plugin_package": "",  # from config.json (app package that hosts heckler-plugin)
     "auto": dict(DEFAULT_AUTO),   # auto session profile used by the TUI start_auto key
     "app_churn": dict(DEFAULT_CHURN),  # host-side app launch churn (via adb on the phone)
+    "churn_presets": {},               # preset name -> [{label, package|intent}, ...] from config.json
 }
 
 
@@ -1108,32 +1093,71 @@ def config_path() -> str:
     return os.path.expanduser(os.environ.get("HECKLER_CONFIG", "~/.config/heckler/config.json"))
 
 
+def _default_config_candidates() -> list[str]:
+    here = os.path.dirname(os.path.abspath(__file__))
+    return [
+        os.path.join(here, "config.default.json"),
+        os.path.expanduser("~/.local/share/heckler/config.default.json"),
+        os.path.expanduser("~/dev/heckler/tui/config.default.json"),
+    ]
+
+
+def _read_json_file(path: str) -> dict:
+    try:
+        with open(os.path.expanduser(path), "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
 def load_config(path: str | None = None) -> dict:
     cfg = dict(DEFAULT_CONFIG)
     cfg["auto"] = dict(DEFAULT_AUTO)
     cfg["app_churn"] = dict(DEFAULT_CHURN)
+    cfg["churn_presets"] = {}
     p = path or config_path()
-    try:
-        with open(os.path.expanduser(p), "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, dict):
-            for k in ("transport", "host", "serial", "adb_path", "plugin_package"):
-                if k in data and data[k] is not None:
-                    cfg[k] = data[k]
-            auto = data.get("auto")
-            if isinstance(auto, dict):
-                for k, v in auto.items():
-                    if k in DEFAULT_AUTO and v is not None:
-                        cfg["auto"][k] = v
-            churn = data.get("app_churn")
-            if isinstance(churn, dict):
-                for k, v in churn.items():
-                    if k in DEFAULT_CHURN and v is not None:
-                        cfg["app_churn"][k] = v
-    except FileNotFoundError:
+    data = _read_json_file(p)
+    if not data:
+        # fresh install: fall back to packaged default config
+        for cand in _default_config_candidates():
+            d = _read_json_file(cand)
+            if d:
+                data = d
+                break
+    # defaults file fills fields absent from an existing user config (e.g. churn_presets, plugin_package)
+    defaults_data = data
+    if os.path.abspath(os.path.expanduser(p)) != os.path.abspath(os.path.expanduser(config_path())):
         pass
-    except Exception:
-        pass
+    for cand in _default_config_candidates():
+        d = _read_json_file(cand)
+        if d:
+            for k in ("plugin_package", "churn_presets"):
+                if not data.get(k) and d.get(k):
+                    defaults_data = dict(defaults_data)
+                    defaults_data[k] = d[k]
+            break
+    data = defaults_data
+    if isinstance(data, dict):
+        for k in ("transport", "host", "serial", "adb_path", "plugin_package"):
+            if k in data and data[k] is not None:
+                cfg[k] = data[k]
+        cp = data.get("churn_presets")
+        if isinstance(cp, dict):
+            cfg["churn_presets"] = {str(name): [dict(t) for t in targets if isinstance(t, dict)]
+                                    for name, targets in cp.items() if isinstance(targets, list)}
+        auto = data.get("auto")
+        if isinstance(auto, dict):
+            for k, v in auto.items():
+                if k in DEFAULT_AUTO and v is not None:
+                    cfg["auto"][k] = v
+        churn = data.get("app_churn")
+        if isinstance(churn, dict):
+            for k, v in churn.items():
+                if k in DEFAULT_CHURN and v is not None:
+                    cfg["app_churn"][k] = v
+    global CHURN_PRESETS
+    CHURN_PRESETS = dict(cfg["churn_presets"])
     return cfg
 
 
@@ -1211,7 +1235,11 @@ def resolve_churn_targets(churn: dict) -> list[dict]:
                 out.append(dict(t))
         return out
     preset = str(churn.get("preset") or "core").lower()
-    return [dict(t) for t in APP_CHURN_PRESETS.get(preset, APP_CHURN_PRESETS["core"])]
+    presets = CHURN_PRESETS or {}
+    chosen = presets.get(preset)
+    if chosen is None:
+        chosen = presets.get("core") or (next(iter(presets.values())) if presets else [])
+    return [dict(t) for t in chosen]
 
 
 class AppChurnWorker:
@@ -6186,7 +6214,7 @@ class AppState:
         d = self.demo
         pkg = str(getattr(d, "active_audio_pkg", "") or "")
         playing = bool(getattr(d, "active_audio_playing", False))
-        plugin_pkg = getattr(self.backend, "plugin_package", "dev.stefan.nocturne") or "dev.stefan.nocturne"
+        plugin_pkg = str(getattr(self.backend, "plugin_package", "") or "")
         data = self._probe_metrics()
         fresh = False
         play_ready = False
@@ -6298,7 +6326,7 @@ class AppState:
         # to start a dead playback service (no FGS crash) but can still resume a live, paused
         # playback service.
         backend = self.backend
-        pkg = getattr(backend, "plugin_package", "dev.stefan.nocturne")
+        pkg = str(getattr(backend, "plugin_package", "") or "")
 
         def work() -> None:
             try:
@@ -6389,7 +6417,7 @@ class AppState:
         if not self.content_uri or not self.content_path:
             return "no file resolved"
         mime = self.content_mime or "audio/*"
-        plugin_pkg = getattr(backend, "plugin_package", "dev.stefan.nocturne") or "dev.stefan.nocturne"
+        plugin_pkg = str(getattr(backend, "plugin_package", "") or "") or "dev.stefan.nocturne"
         if pkg == plugin_pkg:
             try:
                 res = backend.plugin_control(
@@ -6416,7 +6444,7 @@ class AppState:
         pkg = str(getattr(self.demo, "active_audio_pkg", "") or "").strip()
         if not pkg:
             return "no active audio app detected — tone file ready on phone"
-        plugin_pkg = getattr(backend, "plugin_package", "dev.stefan.nocturne") or "dev.stefan.nocturne"
+        plugin_pkg = str(getattr(backend, "plugin_package", "") or "") or "dev.stefan.nocturne"
         if pkg == plugin_pkg:
             try:
                 res = backend.plugin_control("tone", extras={"path": TONE_REMOTE})
@@ -7221,7 +7249,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if live_mode:
             backend = make_backend(transport, host, serial, adb_path)
-            backend.plugin_package = str(cfg.get("plugin_package") or "dev.stefan.nocturne")
+            backend.plugin_package = str(cfg.get("plugin_package") or "")
             run_curses(DemoState(), start_key_test=args.key_test, backend=backend,
                        auto_args=auto_args, auto_profile=cfg.get("auto") or {},
                        churn_config=cfg.get("app_churn") or {})
