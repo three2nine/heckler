@@ -345,12 +345,20 @@ replaced by a live ADB/socket backend without touching the layout.
   started playback configs) and pushes `os_sample` to the agent. Stored in `os_counters.jsonl` and
   summarised in the report (`osCounters`). If the media title changes mid-run, the report and
   `compare_runs.py` flag the run (`contentChanged`) as not comparable.
-- Perfetto (opt-in) — command `trace on` before starting a run; the TUI starts a background
-  Perfetto trace (sched + audio/binder atrace categories, 8 MB buffer, 240 s cap), stops it
-  gracefully when the run ends and moves it to `runs/<id>/perfetto.pftrace`. The report lists it in
-  `runContext.perfettoTrace` / `files.perfettoTrace`.
+- Perfetto (opt-in) — command `trace on` before starting a run; the TUI starts the phone's stock
+  `/system/bin/perfetto` in background mode (ftrace `sched/sched_switch` + `sched/sched_waking`,
+  atrace category `audio`, 192 MB ring buffer, 180 s cap — an 8 MB buffer wrapped after ~2.7 s under
+  CPU 100 % stress), stops it with SIGINT when the run ends and moves the trace to
+  `runs/<id>/perfetto.pftrace`. The report lists it in `runContext.perfettoTrace` / `files.perfettoTrace`.
 - Cross-run comparison — `compare_runs.py` (installed as `heckler-compare`) groups `report.json`
   files by protocol fingerprint (`summary.protocolId`) and prints gap metrics, taps, flinger
   underrun delta, plugin availability, verdict and threshold per run, plus per-app means.
   `heckler-compare --adb --serial <serial>` reads runs directly from the phone;
   `--dir <folder>` reads local pull copies; `--json` for machine-readable rows.
+
+- Cross-layer gap attribution — `analyze_run.py <local run dir>` joins `report.json` objective gaps
+  with the pulled `perfetto.pftrace` (via Perfetto `trace_processor_shell`), `probes.jsonl` and
+  `os_counters.jsonl`. Per gap it lists audio-system thread wait/output stalls, player waits and
+  plugin health, reports trace coverage, and prints a heuristic layer hint (`system_layer`,
+  `app_layer`, `capture_layer`, `unclear`). Requires `trace_processor_shell` on the analysis host
+  (auto-detected under `~/.local/share/perfetto/prebuilts/`, override with `--tp`).

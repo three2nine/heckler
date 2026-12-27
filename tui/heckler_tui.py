@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 # constants / helpers
 # ---------------------------------------------------------------------------
 
-TUI_VERSION = "2.9.6"
+TUI_VERSION = "2.9.7"
 DEFAULT_HOST = "stefan@10.0.1.9"
 MIN_W, MIN_H = 104, 28
 SPARK = "▁▂▃▄▅▆▇█"
@@ -1513,13 +1513,15 @@ TONE_RATE = 22050
 TONE_REMOTE = "/sdcard/Music/heckler-440hz-tone.wav"
 PERFETTO_CFG_REMOTE = "/data/local/tmp/heckler-perfetto.cfg"
 PERFETTO_TRACE_DIR = "/data/misc/perfetto-traces"
+# 192 MB ring buffer: an 8 MB buffer wrapped after ~2.7 s under CPU 100 % stress.
+# sched_switch/waking cover scheduler latency; atrace audio covers AudioFlinger/HAL slices.
+# binder_driver and atrace sched were dropped to cut trace volume (~3 MB/s -> ~1.5-2 MB/s).
 PERFETTO_CONFIG = (
-    "buffers { size_kb: 8192 }\n"
-    "duration_ms: 240000\n"
+    "buffers { size_kb: 196608 }\n"
+    "duration_ms: 180000\n"
     "data_sources { config { name: \"linux.ftrace\" ftrace_config { "
     "ftrace_events: \"sched/sched_switch\" ftrace_events: \"sched/sched_waking\" "
-    "atrace_categories: \"audio\" atrace_categories: \"sched\" "
-    "atrace_categories: \"binder_driver\" } } }\n"
+    "atrace_categories: \"audio\" } } }\n"
 )
 
 
